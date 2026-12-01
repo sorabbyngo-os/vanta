@@ -50,18 +50,20 @@ Sorabbyngo:   User → Intent or Direct action
               Vanta (this project)
                 ├── direct: input → layout → pixels
                 └── intent: Chameha → AION → ObjectSpace → Vanta renders
-Path
-Behavior
-Direct
-Mouse, keyboard, touch, shortcuts. Always complete without AI.
-Intent
-Voice/text via Chameha → AION plans → mediated actions → Vanta updates.
+```
+| Path | Behavior |
+|---|---|
+| Direct | Mouse, keyboard, touch, shortcuts. Always complete without AI. |
+| Intent | Voice/text via Chameha → AION plans → mediated actions → Vanta updates. |
+
 Rules that do not bend:
 The compositor never blocks on a model.
 AI has no private powers — same typed action API as the GUI.
 Everything destructive is visible and undoable where possible.
 Spatial features cost nothing when unused.
-Architecture
+## Architecture
+
+```text
 ┌─────────────────────────────────────────────┐
 │  Vanta                                      │
 │  ┌─────────────┐  ┌──────────────────────┐  │
@@ -80,7 +82,9 @@ Architecture
          ▼                    ▼
       AION                 ObjectSpace
    (control plane)      (objects & spaces)
-Crate (planned)
+```
+
+### Crate (planned)
 Responsibility
 vanta-comp
 Smithay-based compositor: surfaces, seats, outputs, tiling/floating, animation
@@ -96,7 +100,7 @@ vanta-objects
 Project ObjectSpace into windows/scenes; wrap X11/Wayland apps as objects
 Chameha is not a separate desktop. It is the conversational face inside Vanta.
 AION is not embedded as a second compositor brain. It is the system control plane Vanta calls.
-Technical foundation
+## Technical foundation
 Layer
 Choice
 Why
@@ -166,13 +170,13 @@ vanta/
     ├── vanta-settings/
     ├── vanta-intent/
     └── vanta-objects/
-Developing
+## Developing
 Today (design + skeleton): Linux, Rust via rustup, Wayland session recommended for nested testing.
 # when crates exist
 cargo build -p vanta-comp
 cargo run -p vanta-comp    # nested compositor window
 Full session integration targets the Fedora bootc–based Sorabbyngo image (see fedora-base).
-Related
+## Related
 Project
 Role
 aion
@@ -187,8 +191,8 @@ sorabbyngo-os
 OS umbrella
 fedora-base
 Immutable base inheritance
-License
+## License
 To be decided. All rights reserved until a license is published.
-�
+
 Sorabbyngo
 The Rhythm of Digital Life 
