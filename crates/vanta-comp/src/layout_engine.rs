@@ -650,8 +650,8 @@ impl SplitTree {
             shape_penalty / placements.len() as f64 + area_penalty
         };
 
-        // (target area, focus penalty, axis order, score, target ID, tree)
-        let mut best: Option<(i64, u8, u8, f64, u64, SplitTree)> = None;
+        // (target area, focus penalty, layout score, axis order, target ID, tree)
+        let mut best: Option<(i64, u8, f64, u8, u64, SplitTree)> = None;
 
         for placement in ordered_placements {
             let target_id = placement.window_id;
@@ -674,8 +674,8 @@ impl SplitTree {
                 SplitAxis::TopBottom => SplitAxis::LeftRight,
             };
 
-            // Try the preferred axis first. Only construct the alternate
-            // candidate when the preferred orientation cannot fit.
+            // Evaluate both orientations. Prefer layout quality first;
+            // retain the parent orientation as a deterministic tie-breaker.
             let build_candidate = |axis: SplitAxis| -> Option<(SplitTree, f64)> {
                 let mut candidate = self.clone();
                 let split_id = candidate.allocate_split_id();
@@ -701,35 +701,52 @@ impl SplitTree {
                 Some((candidate, score))
             };
 
-            let (axis_order, candidate, score) =
-                if let Some((candidate, score)) = build_candidate(preferred) {
-                    (0, candidate, score)
-                } else if let Some((candidate, score)) = build_candidate(alternate) {
-                    (1, candidate, score)
-                } else {
+            let persistent_parent_axis = self
+                .root
+                .as_ref()
+                .and_then(|root| parent_axis(root, target_id));
+            let visible_parent_axis = visible
+                .root
+                .as_ref()
+                .and_then(|root| parent_axis(root, target_id));
+
+            // If excluding suspended windows changes the target's parent axis,
+            // preserve the visible topology instead of overriding it by score.
+            let axis_count = if persistent_parent_axis != visible_parent_axis {
+                1
+            } else {
+                2
+            };
+
+            for (axis_order, axis) in [(0, preferred), (1, alternate)]
+                .into_iter()
+                .take(axis_count)
+            {
+                let Some((candidate_tree, score)) = build_candidate(axis) else {
                     continue;
                 };
 
-            let candidate = (
-                target_area,
-                u8::from(focused_window != Some(target_id)),
-                axis_order,
-                score,
-                target_id,
-                candidate,
-            );
+                let candidate = (
+                    target_area,
+                    u8::from(focused_window != Some(target_id)),
+                    score,
+                    axis_order,
+                    target_id,
+                    candidate_tree,
+                );
 
-            let replace_best = best.as_ref().is_none_or(
-                |(best_area, best_focus, best_axis, best_score, best_target, _)| {
-                    candidate.0 > *best_area
-                        || (candidate.0 == *best_area
-                            && (candidate.1, candidate.2, candidate.3, candidate.4)
-                                < (*best_focus, *best_axis, *best_score, *best_target))
-                },
-            );
+                let replace_best = best.as_ref().is_none_or(
+                    |(best_area, best_focus, best_score, best_axis, best_target, _)| {
+                        candidate.0 > *best_area
+                            || (candidate.0 == *best_area
+                                && (candidate.1, candidate.2, candidate.3, candidate.4)
+                                    < (*best_focus, *best_score, *best_axis, *best_target))
+                    },
+                );
 
-            if replace_best {
-                best = Some(candidate);
+                if replace_best {
+                    best = Some(candidate);
+                }
             }
         }
 
@@ -1439,6 +1456,35 @@ mod tests {
         assert_eq!(second.rect.y, inserted.rect.y);
         assert_eq!(second.rect.height, inserted.rect.height);
         assert_ne!(second.rect.x, inserted.rect.x);
+        assert_eq!(placements.len(), 3);
+    }
+
+    #[test]
+    fn projected_insertion_chooses_better_orientation_when_both_fit() {
+        let mut tree = SplitTree::new();
+
+        tree.root = Some(Node::Split {
+            id: SplitId(0),
+            axis: SplitAxis::TopBottom,
+            ratio: 0.5,
+            first: Box::new(Node::Leaf(1)),
+            second: Box::new(Node::Leaf(2)),
+        });
+        tree.next_split_id = 1;
+
+        tree.insert_projected(3, Some(1), &[], BOUNDS, GAP, MIN_SIZE)
+            .unwrap();
+
+        let placements = tree.layout(BOUNDS, GAP, MIN_SIZE).unwrap();
+        let first = placements.iter().find(|p| p.window_id == 1).unwrap();
+        let inserted = placements.iter().find(|p| p.window_id == 3).unwrap();
+
+        // Both orientations fit, but splitting the tall leaf vertically
+        // produces more balanced window proportions than another
+        // left/right split.
+        assert_eq!(first.rect.y, inserted.rect.y);
+        assert_eq!(first.rect.height, inserted.rect.height);
+        assert_ne!(first.rect.x, inserted.rect.x);
         assert_eq!(placements.len(), 3);
     }
 
