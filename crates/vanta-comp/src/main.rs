@@ -16,6 +16,11 @@ mod state;
 mod winit;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+use std::sync::Arc;
+use vanta_app_platform::{
+    instance::InstanceManager,
+    ApplicationCatalog,
+};
 pub use state::Vanta;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -28,8 +33,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let display: Display<Vanta> = Display::new()?;
 
+    let instance_manager = Arc::new(InstanceManager::new()?);
+    let application_catalog = Arc::new(ApplicationCatalog::discover()?);
+
     let startup_started = std::time::Instant::now();
-    let mut state = Vanta::new(&mut event_loop, display);
+    let mut state = Vanta::new(
+        &mut event_loop,
+        display,
+        instance_manager,
+        application_catalog,
+    );
     let compositor_init_ms = startup_started.elapsed().as_secs_f64() * 1000.0;
     eprintln!("VANTA_TIMING compositor_init_ms={compositor_init_ms:.3}");
     tracing::info!(compositor_init_ms, "Vanta compositor initialized");
@@ -37,7 +50,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend_started = std::time::Instant::now();
 
     // Start the local control socket before entering the compositor loop.
-    let _ipc_server = ipc::start(&mut event_loop)?;
+    let _ipc_server = ipc::start(
+        &mut event_loop,
+        Arc::clone(&state.instance_manager),
+        Arc::clone(&state.application_catalog),
+    )?;
 
     // Initialize the selected backend. Keep the native session alive for the
     // entire compositor lifetime.

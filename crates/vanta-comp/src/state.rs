@@ -6,10 +6,15 @@ use std::{
 
 use crate::layout::SnapTarget;
 use crate::layout_engine::SplitTree;
+use vanta_app_platform::{
+    instance::{InstanceLifecycle, InstanceManager},
+    ApplicationCatalog,
+};
 
 use vanta_ipc::{
-    Action, ActionResult, LayoutMode, MinimizedWindowInfo, OverviewWindowInfo,
-    OverviewWorkspaceInfo, Request, RequestStatus, Response, PROTOCOL_VERSION,
+    Action, ActionResult, ApplicationInstanceInfo, ApplicationInstanceState, LayoutMode,
+    MinimizedWindowInfo, OverviewWindowInfo, OverviewWorkspaceInfo, Request, RequestStatus,
+    Response, PROTOCOL_VERSION,
 };
 
 use smithay::{
@@ -324,6 +329,8 @@ pub(crate) struct TouchGesture {
 }
 
 pub struct Vanta {
+    pub(crate) instance_manager: Arc<InstanceManager>,
+    pub(crate) application_catalog: Arc<ApplicationCatalog>,
     pub start_time: std::time::Instant,
     pub(crate) motion_last_tick: std::time::Instant,
     pub socket_name: OsString,
@@ -386,7 +393,12 @@ pub struct Vanta {
 }
 
 impl Vanta {
-    pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>) -> Self {
+    pub fn new(
+        event_loop: &mut EventLoop<Self>,
+        display: Display<Self>,
+        instance_manager: Arc<InstanceManager>,
+        application_catalog: Arc<ApplicationCatalog>,
+    ) -> Self {
         let start_time = std::time::Instant::now();
         let motion_last_tick = start_time;
 
@@ -480,6 +492,8 @@ impl Vanta {
             start_time,
             motion_last_tick,
             display_handle: dh,
+            instance_manager,
+            application_catalog,
 
             space,
             output,
@@ -532,6 +546,28 @@ impl Vanta {
             popups,
             seat,
             layer_shell_state,
+        }
+    }
+
+    pub(crate) fn associate_application_window(&self, pid: u32, window_id: u64) {
+        match self.instance_manager.running_instance_for_pid(pid) {
+            Some(instance_id) => {
+                if let Err(error) = self.instance_manager.attach_window(instance_id, window_id) {
+                    tracing::warn!(
+                        pid,
+                        window_id,
+                        %error,
+                        "Failed to associate Wayland window with application instance"
+                    );
+                }
+            }
+            None => {
+                tracing::trace!(
+                    pid,
+                    window_id,
+                    "No unique running application instance matched Wayland client"
+                );
+            }
         }
     }
 
@@ -1170,6 +1206,17 @@ impl Vanta {
             .collect();
 
         for id in &removed_ids {
+            if let Some(instance_id) = self.instance_manager.instance_for_window(*id) {
+                if let Err(error) = self.instance_manager.detach_window(instance_id, *id) {
+                    tracing::warn!(
+                        window_id = *id,
+                        instance_id = instance_id.0,
+                        %error,
+                        "Failed to detach removed window from application instance"
+                    );
+                }
+            }
+
             for tree in self.workspace_layouts.values_mut() {
                 tree.remove(*id);
             }
@@ -1531,6 +1578,35 @@ impl Vanta {
                 },
             ),
 
+            Action::ListApplicationInstances => {
+                let instances = self
+                    .instance_manager
+                    .snapshot()
+                    .into_iter()
+                    .filter_map(|instance| {
+                        let state = match instance.lifecycle {
+                            InstanceLifecycle::Starting => ApplicationInstanceState::Starting,
+                            InstanceLifecycle::Running => ApplicationInstanceState::Running,
+                            InstanceLifecycle::Exited { .. } => return None,
+                        };
+
+                        Some(ApplicationInstanceInfo {
+                            application_id: instance.application_id,
+                            pid: instance.process.as_ref().map(|process| process.pid),
+                            startup_wm_class: instance
+                                .process
+                                .and_then(|process| process.startup_wm_class),
+                            state,
+                        })
+                    })
+                    .collect();
+
+                response(
+                    RequestStatus::Completed,
+                    ActionResult::ApplicationInstances { instances },
+                )
+            }
+
             Action::ListWorkspaces => {
                 let (count, active_index) = self.workspace_state();
                 response(
@@ -1580,6 +1656,15 @@ impl Vanta {
                 }
                 Err(message) => response(RequestStatus::Rejected, ActionResult::Err { message }),
             },
+
+            Action::LaunchApplication { application_id } => response(
+                RequestStatus::Rejected,
+                ActionResult::Err {
+                    message: format!(
+                        "Application launch must be routed through the asynchronous IPC worker: {application_id}"
+                    ),
+                },
+            ),
 
             Action::RequestIntent { .. } => response(
                 RequestStatus::Rejected,

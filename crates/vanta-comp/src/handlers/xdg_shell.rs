@@ -34,6 +34,12 @@ impl XdgShellHandler for Vanta {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let client_pid = surface
+            .wl_surface()
+            .client()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .and_then(|credentials| u32::try_from(credentials.pid).ok());
+
         let window = Window::new_wayland_window(surface);
 
         let Some(id) = self.register_window(window.clone()) else {
@@ -43,6 +49,10 @@ impl XdgShellHandler for Vanta {
             );
             return;
         };
+
+        if let Some(pid) = client_pid {
+            self.associate_application_window(pid, id);
+        }
 
         let location = self
             .output

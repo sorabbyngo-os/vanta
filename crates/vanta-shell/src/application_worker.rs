@@ -9,7 +9,6 @@ use smithay_client_toolkit::reexports::calloop::channel;
 
 use vanta_apps::{
     launch::{activate_dbus_blocking, prepare_launch, LaunchInput, LaunchPlan},
-    process_manager::{ProcessEvent, ProcessManager, RunningProcess},
     Application, ApplicationCatalog,
 };
 
@@ -17,7 +16,6 @@ const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(30);
 
 pub enum ApplicationEvent {
     CatalogReady(Vec<Application>),
-    Process(ProcessEvent),
     DbusActivated {
         application_id: String,
     },
@@ -86,19 +84,6 @@ fn application_worker_loop(
         "vanta-shell: application catalog discovered {} entries",
         catalog.applications.len()
     );
-    let process_manager = match ProcessManager::new() {
-        Ok(manager) => manager,
-        Err(error) => {
-            let _ = event_sender.send(ApplicationEvent::Unavailable(format!(
-                "Process manager initialization failed: {error}"
-            )));
-            return;
-        }
-    };
-
-    let process_events = process_manager.subscribe();
-    eprintln!("vanta-shell: process manager initialized and subscribed");
-
     eprintln!("vanta-shell: sending application catalog to event loop");
     if event_sender
         .send(ApplicationEvent::CatalogReady(catalog.applications.clone()))
@@ -111,30 +96,18 @@ fn application_worker_loop(
     loop {
         match receiver.recv_timeout(WORKER_POLL_INTERVAL) {
             Ok(WorkerCommand::Launch(application_id)) => {
-                launch_application(&application_id, &catalog, &process_manager, &event_sender);
+                launch_application(&application_id, &catalog, &event_sender);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        loop {
-            match process_events.try_recv() {
-                Ok(event) => {
-                    if event_sender.send(ApplicationEvent::Process(event)).is_err() {
-                        return;
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return,
-            }
-        }
     }
 }
 
 fn launch_application(
     application_id: &str,
     catalog: &ApplicationCatalog,
-    process_manager: &ProcessManager,
     event_sender: &channel::Sender<ApplicationEvent>,
 ) {
     let Some(application) = catalog.find(application_id).cloned() else {
@@ -157,13 +130,11 @@ fn launch_application(
     };
 
     match plan {
-        plan @ LaunchPlan::Process { .. } => {
-            if let Err(error) = process_manager.launch(plan) {
-                let _ = event_sender.send(ApplicationEvent::LaunchFailed {
-                    application_id: application_id.to_owned(),
-                    error: error.to_string(),
-                });
-            }
+        LaunchPlan::Process { .. } => {
+            let _ = event_sender.send(ApplicationEvent::LaunchFailed {
+                application_id: application_id.to_owned(),
+                error: "Process launches must be routed through the compositor".into(),
+            });
         }
         plan @ (LaunchPlan::DbusActivate { .. } | LaunchPlan::DbusOpen { .. }) => {
             match activate_dbus_blocking(&application, &plan) {
@@ -196,7 +167,3 @@ fn launch_application(
         }
     }
 }
-
-// Keep the process type visible to callers integrating application state.
-#[allow(dead_code)]
-fn _process_type_contract(_: RunningProcess) {}

@@ -52,6 +52,7 @@ pub enum ValidationError {
     UnsupportedProtocolVersion { received: u16 },
     ZeroRequestId,
     InvalidClientId,
+    InvalidApplicationId,
     IntentTextEmpty,
     IntentTextTooLong,
 }
@@ -71,6 +72,15 @@ impl Request {
 
         if self.client_id.trim().is_empty() || self.client_id.len() > MAX_CLIENT_ID_LEN {
             return Err(ValidationError::InvalidClientId);
+        }
+
+        if let Action::LaunchApplication { application_id } = &self.action {
+            if application_id.trim().is_empty()
+                || application_id.len() > 255
+                || application_id.contains('\0')
+            {
+                return Err(ValidationError::InvalidApplicationId);
+            }
         }
 
         if let Action::RequestIntent { text } = &self.action {
@@ -111,6 +121,12 @@ pub struct Response {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Action {
+    /// Launch an installed desktop application by its desktop-file ID.
+    LaunchApplication {
+        application_id: String,
+    },
+    /// Retrieve compositor-owned application instance state.
+    ListApplicationInstances,
     FocusWindow {
         id: u64,
     },
@@ -169,6 +185,22 @@ pub struct MinimizedWindowInfo {
     pub app_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplicationInstanceState {
+    Starting,
+    Running,
+}
+
+/// Public application-instance data exposed over compositor IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplicationInstanceInfo {
+    pub application_id: String,
+    pub pid: Option<u32>,
+    pub startup_wm_class: Option<String>,
+    pub state: ApplicationInstanceState,
+}
+
 /// A live or minimized window represented in an overview snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverviewWindowInfo {
@@ -193,6 +225,9 @@ pub enum ActionResult {
     Ok,
     MinimizedWindows {
         windows: Vec<MinimizedWindowInfo>,
+    },
+    ApplicationInstances {
+        instances: Vec<ApplicationInstanceInfo>,
     },
     Workspaces {
         count: u32,
@@ -295,12 +330,16 @@ mod action_tests {
     #[test]
     fn all_actions_round_trip() {
         let actions = [
+            Action::LaunchApplication {
+                application_id: "org.example.Editor.desktop".to_owned(),
+            },
             Action::FocusWindow { id: 42 },
             Action::CloseWindow { id: 7 },
             Action::ToggleFloat { id: 9 },
             Action::MinimizeWindow { id: 9 },
             Action::RestoreWindow { id: 9 },
             Action::ListMinimizedWindows,
+            Action::ListApplicationInstances,
             Action::ListWorkspaces,
             Action::GetOverviewData,
             Action::CreateWorkspace,
@@ -353,6 +392,14 @@ mod action_tests {
                     id: 42,
                     title: Some("Terminal".to_owned()),
                     app_id: Some("org.example.Terminal".to_owned()),
+                }],
+            },
+            ActionResult::ApplicationInstances {
+                instances: vec![ApplicationInstanceInfo {
+                    application_id: "org.example.Editor.desktop".to_owned(),
+                    pid: Some(1234),
+                    startup_wm_class: Some("editor".to_owned()),
+                    state: ApplicationInstanceState::Running,
                 }],
             },
             ActionResult::Workspaces {
@@ -441,6 +488,51 @@ mod validation_tests {
     }
 
     #[test]
+    fn accepts_valid_application_id() {
+        let request = valid_request(Action::LaunchApplication {
+            application_id: "org.example.Editor.desktop".to_owned(),
+        });
+
+        assert!(request.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_application_id() {
+        let request = valid_request(Action::LaunchApplication {
+            application_id: "  ".to_owned(),
+        });
+
+        assert_eq!(
+            request.validate(),
+            Err(ValidationError::InvalidApplicationId)
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_application_id() {
+        let request = valid_request(Action::LaunchApplication {
+            application_id: "x".repeat(256),
+        });
+
+        assert_eq!(
+            request.validate(),
+            Err(ValidationError::InvalidApplicationId)
+        );
+    }
+
+    #[test]
+    fn rejects_application_id_with_nul() {
+        let request = valid_request(Action::LaunchApplication {
+            application_id: "org.example\0Editor".to_owned(),
+        });
+
+        assert_eq!(
+            request.validate(),
+            Err(ValidationError::InvalidApplicationId)
+        );
+    }
+
+    #[test]
     fn rejects_empty_intent() {
         let request = valid_request(Action::RequestIntent {
             text: "   ".to_owned(),
@@ -484,7 +576,15 @@ impl Response {
                 | (RequestStatus::Completed, Some(ActionResult::Ok))
                 | (
                     RequestStatus::Completed,
+                    Some(ActionResult::LayoutMode { .. })
+                )
+                | (
+                    RequestStatus::Completed,
                     Some(ActionResult::MinimizedWindows { .. })
+                )
+                | (
+                    RequestStatus::Completed,
+                    Some(ActionResult::ApplicationInstances { .. })
                 )
                 | (
                     RequestStatus::Completed,

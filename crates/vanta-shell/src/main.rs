@@ -38,11 +38,11 @@ use smithay_client_toolkit::{
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
-use vanta_apps::{
-    process_manager::{ProcessEvent, RunningProcess},
-    Application,
+use vanta_apps::Application;
+use vanta_ipc::{
+    Action, ActionResult, ApplicationInstanceInfo, ApplicationInstanceState,
+    MinimizedWindowInfo,
 };
-use vanta_ipc::{Action, ActionResult, MinimizedWindowInfo};
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
@@ -233,6 +233,8 @@ fn main() {
         workspace_count: 1,
         active_workspace: 0,
         workspace_sync_request_id: None,
+        application_sync_request_id: None,
+        application_instances: Vec::new(),
         minimized_windows: Vec::new(),
         dock_icon_cache: None,
         dock_background_cache: None,
@@ -242,7 +244,6 @@ fn main() {
 
         applications: Vec::new(),
         dock_preferences: dock_preferences::DockPreferences::default(),
-        running_processes: Vec::new(),
 
         storage_view: None,
         ipc_client,
@@ -259,7 +260,15 @@ fn main() {
         }
     }
 
+    match shell.ipc_client.request(Action::ListApplicationInstances) {
+        Ok(request_id) => shell.application_sync_request_id = Some(request_id),
+        Err(error) => {
+            eprintln!("vanta-shell: cannot request application instances: {error}");
+        }
+    }
+
     let mut last_workspace_sync = Instant::now();
+    let mut last_application_sync = Instant::now();
     let mut last_theme_check = Instant::now();
 
     let mut benchmark_render_enabled = std::env::var_os("VANTA_BENCH_RENDER").is_some();
@@ -363,6 +372,20 @@ fn main() {
             last_theme_check = Instant::now();
         }
 
+        if last_application_sync.elapsed() >= Duration::from_secs(1)
+            && shell.application_sync_request_id.is_none()
+        {
+            match shell.ipc_client.request(Action::ListApplicationInstances) {
+                Ok(request_id) => {
+                    shell.application_sync_request_id = Some(request_id);
+                    last_application_sync = Instant::now();
+                }
+                Err(error) => {
+                    eprintln!("vanta-shell: application instance sync failed: {error}");
+                }
+            }
+        }
+
         if last_workspace_sync.elapsed() >= Duration::from_secs(1)
             && shell.workspace_sync_request_id.is_none()
         {
@@ -424,7 +447,6 @@ struct VantaShell {
     application_worker: application_worker::ApplicationWorker,
     applications: Vec<Application>,
     dock_preferences: dock_preferences::DockPreferences,
-    running_processes: Vec<RunningProcess>,
 
     storage_view: Option<vanta_system::storage_state::StorageStateView>,
     volume_slider_dragging: bool,
@@ -448,6 +470,8 @@ struct VantaShell {
     workspace_count: u32,
     active_workspace: u32,
     workspace_sync_request_id: Option<u64>,
+    application_sync_request_id: Option<u64>,
+    application_instances: Vec<ApplicationInstanceInfo>,
     minimized_windows: Vec<MinimizedWindowInfo>,
     dock_icon_cache: Option<render::dock::IconCache>,
     dock_background_cache: Option<render::dock::DockBackgroundCache>,
@@ -570,28 +594,6 @@ impl VantaShell {
                 eprintln!("vanta-shell: discovered {count} applications");
                 let _ = self.draw_dock(false);
             }
-            application_worker::ApplicationEvent::Process(ProcessEvent::Started(process)) => {
-                eprintln!(
-                    "vanta-shell: application process started pid={} executable={}",
-                    process.pid,
-                    process.executable.display()
-                );
-                self.running_processes.push(process);
-                self.request_application_grid_redraw();
-            }
-            application_worker::ApplicationEvent::Process(ProcessEvent::Exited {
-                process,
-                success,
-                exit_code,
-            }) => {
-                self.running_processes
-                    .retain(|running| running.launch_id != process.launch_id);
-                self.request_application_grid_redraw();
-                eprintln!(
-                    "vanta-shell: application process exited pid={} success={} code={:?}",
-                    process.pid, success, exit_code
-                );
-            }
             application_worker::ApplicationEvent::DbusActivated { application_id } => {
                 eprintln!("vanta-shell: D-Bus application activated: {application_id}");
             }
@@ -642,6 +644,9 @@ impl VantaShell {
         if self.workspace_sync_request_id == Some(event.request_id) {
             self.workspace_sync_request_id = None;
         }
+        if self.application_sync_request_id == Some(event.request_id) {
+            self.application_sync_request_id = None;
+        }
 
         match event.result {
             Ok(response) => match response.result {
@@ -679,6 +684,13 @@ impl VantaShell {
                         if !self.dock_first_configure {
                             let _ = self.draw_dock(false);
                         }
+                    }
+                }
+
+                Some(ActionResult::ApplicationInstances { instances }) => {
+                    if self.application_instances != instances {
+                        self.application_instances = instances;
+                        self.request_application_grid_redraw();
                     }
                 }
 
@@ -1072,6 +1084,18 @@ impl VantaShell {
         self.request_application_grid_redraw();
     }
 
+    fn queue_application_launch(&self, application: &Application) -> Result<(), String> {
+        if application.dbus_activatable {
+            self.application_worker.launch(application.id.clone())
+        } else {
+            self.ipc_client
+                .request(Action::LaunchApplication {
+                    application_id: application.id.clone(),
+                })
+                .map(|_| ())
+        }
+    }
+
     fn launch_grid_application(&mut self, index: usize) {
         let applications = self.filtered_applications();
         let Some(application) = applications.get(index).cloned() else {
@@ -1084,7 +1108,7 @@ impl VantaShell {
             );
             return;
         }
-        match self.application_worker.launch(application.id.clone()) {
+        match self.queue_application_launch(&application) {
             Ok(()) => self.close_application_grid(),
             Err(error) => eprintln!("vanta-shell: cannot queue {}: {error}", application.id),
         }
@@ -1110,11 +1134,11 @@ impl VantaShell {
             .iter()
             .filter(|application| {
                 application.startup_wm_class.as_ref().is_some_and(|class| {
-                    self.running_processes.iter().any(|process| {
-                        process
-                            .startup_wm_class
-                            .as_ref()
-                            .is_some_and(|running_class| running_class.eq_ignore_ascii_case(class))
+                    self.application_instances.iter().any(|instance| {
+                        instance.state == ApplicationInstanceState::Running
+                            && instance.startup_wm_class.as_ref().is_some_and(
+                                |running_class| running_class.eq_ignore_ascii_case(class),
+                            )
                     })
                 })
             })
@@ -1865,7 +1889,7 @@ impl PointerHandler for VantaShell {
                 if let Some(application) = pinned_applications.get(index) {
                     let application_id = application.id.clone();
 
-                    if let Err(error) = self.application_worker.launch(application_id.clone()) {
+                    if let Err(error) = self.queue_application_launch(application) {
                         eprintln!(
                             "vanta-shell: cannot queue dock application {application_id}: {error}"
                         );

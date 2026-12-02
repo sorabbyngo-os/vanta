@@ -15,7 +15,14 @@ use std::{
 };
 
 use smithay::reexports::calloop::{channel, channel::Event, EventLoop};
-use vanta_ipc::{ActionResult, Request, RequestStatus, Response, PROTOCOL_VERSION};
+use vanta_app_platform::{
+    instance::InstanceManager,
+    launch::{prepare_launch, LaunchInput, LaunchPlan},
+    ApplicationCatalog,
+};
+use vanta_ipc::{
+    Action, ActionResult, Request, RequestStatus, Response, PROTOCOL_VERSION,
+};
 
 use crate::Vanta;
 
@@ -28,10 +35,90 @@ struct IpcMessage {
     reply: mpsc::SyncSender<Response>,
 }
 
+enum IpcEvent {
+    Request(IpcMessage),
+    LaunchCompleted {
+        reply: mpsc::SyncSender<Response>,
+        response: Response,
+    },
+}
+
+struct LaunchJob {
+    application_id: String,
+    request_id: u64,
+    reply: mpsc::SyncSender<Response>,
+}
+
+enum LaunchCommand {
+    Launch(LaunchJob),
+    Shutdown,
+}
+
+struct LaunchWorker {
+    sender: mpsc::Sender<LaunchCommand>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl LaunchWorker {
+    fn start(
+        manager: Arc<InstanceManager>,
+        catalog: Arc<ApplicationCatalog>,
+        completion_sender: channel::Sender<IpcEvent>,
+    ) -> io::Result<Self> {
+        let (sender, receiver) = mpsc::channel::<LaunchCommand>();
+
+        let worker = thread::Builder::new()
+            .name("vanta-launch".to_owned())
+            .spawn(move || {
+                while let Ok(command) = receiver.recv() {
+                    let job = match command {
+                        LaunchCommand::Launch(job) => job,
+                        LaunchCommand::Shutdown => break,
+                    };
+
+                    let response = execute_launch(
+                        job.request_id,
+                        &job.application_id,
+                        &catalog,
+                        &manager,
+                    );
+
+                    if completion_sender
+                        .send(IpcEvent::LaunchCompleted {
+                            reply: job.reply,
+                            response,
+                        })
+                        .is_err()
+                    {
+                        tracing::debug!("IPC event loop closed before launch completion");
+                    }
+                }
+            })?;
+
+        Ok(Self {
+            sender,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for LaunchWorker {
+    fn drop(&mut self) {
+        let _ = self.sender.send(LaunchCommand::Shutdown);
+
+        if let Some(worker) = self.worker.take() {
+            if worker.join().is_err() {
+                tracing::warn!("Vanta launch worker panicked");
+            }
+        }
+    }
+}
+
 pub struct IpcServer {
     socket_path: PathBuf,
     shutdown: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    _launch_worker: Option<LaunchWorker>,
 }
 
 impl Drop for IpcServer {
@@ -55,7 +142,11 @@ impl Drop for IpcServer {
 }
 
 /// Start the local IPC service and register its request channel with Calloop.
-pub fn start(event_loop: &mut EventLoop<Vanta>) -> io::Result<IpcServer> {
+pub fn start(
+    event_loop: &mut EventLoop<Vanta>,
+    instance_manager: Arc<InstanceManager>,
+    application_catalog: Arc<ApplicationCatalog>,
+) -> io::Result<IpcServer> {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| {
@@ -71,17 +162,62 @@ pub fn start(event_loop: &mut EventLoop<Vanta>) -> io::Result<IpcServer> {
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
 
-    let (sender, receiver) = channel::channel::<IpcMessage>();
+    let (sender, receiver) = channel::channel::<IpcEvent>();
+
+    let launch_worker = LaunchWorker::start(
+        instance_manager,
+        application_catalog,
+        sender.clone(),
+    )?;
+    let launch_sender = launch_worker.sender.clone();
 
     event_loop
         .handle()
-        .insert_source(receiver, |event, _, state| {
-            if let Event::Msg(message) = event {
-                let response = state.dispatch_ipc_request(message.request);
-                if let Some(sender) = state.native_redraw_sender.as_ref() {
-                    let _ = sender.send(());
+        .insert_source(receiver, move |event, _, state| {
+            if let Event::Msg(event) = event {
+                match event {
+                    IpcEvent::Request(message) => {
+                        if let Action::LaunchApplication { application_id } =
+                            &message.request.action
+                        {
+                            let request_id = message.request.request_id;
+                            let job = LaunchJob {
+                                application_id: application_id.clone(),
+                                request_id,
+                                reply: message.reply.clone(),
+                            };
+
+                            if let Err(error) =
+                                launch_sender.send(LaunchCommand::Launch(job))
+                            {
+                                if let LaunchCommand::Launch(job) = error.0 {
+                                    let response = error_response(
+                                        job.request_id,
+                                        RequestStatus::Failed,
+                                        "Application launch worker is unavailable".to_owned(),
+                                    );
+                                    let _ = job.reply.send(response);
+                                }
+                            }
+                        } else {
+                            let response =
+                                state.dispatch_ipc_request(message.request);
+
+                            if let Some(sender) = state.native_redraw_sender.as_ref() {
+                                let _ = sender.send(());
+                            }
+
+                            let _ = message.reply.send(response);
+                        }
+                    }
+
+                    IpcEvent::LaunchCompleted { reply, response } => {
+                        if let Some(sender) = state.native_redraw_sender.as_ref() {
+                            let _ = sender.send(());
+                        }
+                        let _ = reply.send(response);
+                    }
                 }
-                let _ = message.reply.send(response);
             }
         })
         .map_err(|error| {
@@ -97,13 +233,10 @@ pub fn start(event_loop: &mut EventLoop<Vanta>) -> io::Result<IpcServer> {
             while !worker_shutdown.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, _)) => handle_client(stream, &sender),
-
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
                     }
-
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-
                     Err(error) => {
                         tracing::error!(%error, "Vanta IPC listener failed");
                         break;
@@ -118,10 +251,11 @@ pub fn start(event_loop: &mut EventLoop<Vanta>) -> io::Result<IpcServer> {
         socket_path,
         shutdown,
         worker: Some(worker),
+        _launch_worker: Some(launch_worker),
     })
 }
 
-fn handle_client(stream: UnixStream, sender: &channel::Sender<IpcMessage>) {
+fn handle_client(stream: UnixStream, sender: &channel::Sender<IpcEvent>) {
     let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(CLIENT_READ_TIMEOUT));
 
@@ -182,10 +316,10 @@ fn handle_client(stream: UnixStream, sender: &channel::Sender<IpcMessage>) {
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
 
     if sender
-        .send(IpcMessage {
+        .send(IpcEvent::Request(IpcMessage {
             request,
             reply: reply_tx,
-        })
+        }))
         .is_err()
     {
         tracing::warn!("IPC request channel is closed");
@@ -201,6 +335,82 @@ fn handle_client(stream: UnixStream, sender: &channel::Sender<IpcMessage>) {
         Err(error) => {
             tracing::warn!(%error, "Timed out waiting for compositor IPC response");
         }
+    }
+}
+
+
+fn error_response(
+    request_id: u64,
+    status: RequestStatus,
+    message: String,
+) -> Response {
+    Response {
+        protocol_version: PROTOCOL_VERSION,
+        request_id,
+        status,
+        result: Some(ActionResult::Err { message }),
+    }
+}
+
+fn execute_launch(
+    request_id: u64,
+    application_id: &str,
+    catalog: &ApplicationCatalog,
+    manager: &InstanceManager,
+) -> Response {
+    let application = match catalog.find(application_id) {
+        Some(application) => application,
+        None => {
+            return error_response(
+                request_id,
+                RequestStatus::Rejected,
+                format!("Application not found in catalog: {application_id}"),
+            );
+        }
+    };
+
+    let input = LaunchInput {
+        files: Vec::new(),
+        uris: Vec::new(),
+    };
+
+    let plan = match prepare_launch(application, &input) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return error_response(
+                request_id,
+                RequestStatus::Failed,
+                format!("Could not prepare application launch: {error}"),
+            );
+        }
+    };
+
+    match &plan {
+        LaunchPlan::Process { .. } => match manager.launch(application_id, plan) {
+            Ok(_) => Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                status: RequestStatus::Completed,
+                result: Some(ActionResult::Ok),
+            },
+            Err(error) => error_response(
+                request_id,
+                RequestStatus::Failed,
+                format!("Application process launch failed: {error}"),
+            ),
+        },
+
+        LaunchPlan::DbusActivate { .. } | LaunchPlan::DbusOpen { .. } => error_response(
+            request_id,
+            RequestStatus::Rejected,
+            "D-Bus activation is not yet handled by the compositor launch worker".to_owned(),
+        ),
+
+        LaunchPlan::Terminal { .. } => error_response(
+            request_id,
+            RequestStatus::Rejected,
+            "Terminal applications must be launched through Vanta Terminal".to_owned(),
+        ),
     }
 }
 
