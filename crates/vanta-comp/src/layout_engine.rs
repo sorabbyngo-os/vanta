@@ -620,8 +620,43 @@ impl SplitTree {
                 .then_with(|| a.window_id.cmp(&b.window_id))
         });
 
+        // Rank candidates by visible leaf area first, then focus preference.
+        // The preferred visible-parent axis is always tried before its alternate.
+        let score_layout = |placements: &[Placement]| -> f64 {
+            if placements.is_empty() {
+                return f64::INFINITY;
+            }
+
+            let mut shape_penalty = 0.0;
+            let mut log_areas = Vec::with_capacity(placements.len());
+
+            for placement in placements {
+                let width = f64::from(placement.rect.width.max(1));
+                let height = f64::from(placement.rect.height.max(1));
+                let aspect = width / height;
+
+                // A mild shape penalty; never overrides target or axis priority.
+                shape_penalty += (aspect.ln() - 1.0_f64.ln()).abs();
+                log_areas.push((width * height).ln());
+            }
+
+            let mean_log_area = log_areas.iter().sum::<f64>() / log_areas.len() as f64;
+            let area_penalty = log_areas
+                .iter()
+                .map(|area| (area - mean_log_area).abs())
+                .sum::<f64>()
+                / log_areas.len() as f64;
+
+            shape_penalty / placements.len() as f64 + area_penalty
+        };
+
+        // (target area, focus penalty, axis order, score, target ID, tree)
+        let mut best: Option<(i64, u8, u8, f64, u64, SplitTree)> = None;
+
         for placement in ordered_placements {
             let target_id = placement.window_id;
+            let target_area = i64::from(placement.rect.width) * i64::from(placement.rect.height);
+
             let preferred = visible
                 .root
                 .as_ref()
@@ -639,23 +674,20 @@ impl SplitTree {
                 SplitAxis::TopBottom => SplitAxis::LeftRight,
             };
 
-            for axis in [preferred, alternate] {
+            // Try the preferred axis first. Only construct the alternate
+            // candidate when the preferred orientation cannot fit.
+            let build_candidate = |axis: SplitAxis| -> Option<(SplitTree, f64)> {
                 let mut candidate = self.clone();
                 let split_id = candidate.allocate_split_id();
 
-                let replaced = Self::split_leaf(
-                    candidate
-                        .root
-                        .as_mut()
-                        .expect("tree root was checked above"),
+                if !Self::split_leaf(
+                    candidate.root.as_mut()?,
                     target_id,
                     window_id,
                     axis,
                     split_id,
-                );
-
-                if !replaced {
-                    continue;
+                ) {
+                    return None;
                 }
 
                 let mut projection = candidate.clone();
@@ -663,17 +695,52 @@ impl SplitTree {
                     projection.remove(*excluded_id);
                 }
 
-                if projection.layout(bounds, gap, min_size).is_ok() {
-                    *self = candidate;
-                    return Ok(());
-                }
+                let projected_placements = projection.layout(bounds, gap, min_size).ok()?;
+                let score = score_layout(&projected_placements);
+
+                Some((candidate, score))
+            };
+
+            let (axis_order, candidate, score) =
+                if let Some((candidate, score)) = build_candidate(preferred) {
+                    (0, candidate, score)
+                } else if let Some((candidate, score)) = build_candidate(alternate) {
+                    (1, candidate, score)
+                } else {
+                    continue;
+                };
+
+            let candidate = (
+                target_area,
+                u8::from(focused_window != Some(target_id)),
+                axis_order,
+                score,
+                target_id,
+                candidate,
+            );
+
+            let replace_best = best.as_ref().is_none_or(
+                |(best_area, best_focus, best_axis, best_score, best_target, _)| {
+                    candidate.0 > *best_area
+                        || (candidate.0 == *best_area
+                            && (candidate.1, candidate.2, candidate.3, candidate.4)
+                                < (*best_focus, *best_axis, *best_score, *best_target))
+                },
+            );
+
+            if replace_best {
+                best = Some(candidate);
             }
+        }
+
+        if let Some((_, _, _, _, _, candidate)) = best {
+            *self = candidate;
+            return Ok(());
         }
 
         Err(LayoutError::InsufficientSpace)
     }
 
-    /// Remove a leaf and collapse its parent split.
     /// Remove a leaf and collapse its parent split.
     pub fn remove(&mut self, window_id: u64) -> bool {
         fn remove_node(node: Node, id: u64) -> (Option<Node>, bool) {
@@ -1281,6 +1348,31 @@ mod tests {
         assert_eq!(result[2].window_id, 2);
         assert_eq!(result[2].rect, Rect::new(506, 0, 494, 700));
     }
+    #[test]
+    fn projected_insertion_falls_back_to_alternate_axis_when_preferred_cannot_fit() {
+        let bounds = Rect::new(0, 0, 1000, 700);
+        let mut tree = SplitTree::new();
+
+        tree.insert_projected(1, None, &[], bounds, GAP, MIN_SIZE)
+            .unwrap();
+        tree.insert_projected(2, Some(1), &[], bounds, GAP, MIN_SIZE)
+            .unwrap();
+
+        // The focused leaf is only 494px wide, so another horizontal
+        // split cannot satisfy the 320px minimum width for both children.
+        tree.insert_projected(3, Some(1), &[], bounds, GAP, MIN_SIZE)
+            .unwrap();
+
+        let placements = tree.layout(bounds, GAP, MIN_SIZE).unwrap();
+        let first = placements.iter().find(|p| p.window_id == 1).unwrap();
+        let second = placements.iter().find(|p| p.window_id == 2).unwrap();
+        let third = placements.iter().find(|p| p.window_id == 3).unwrap();
+
+        assert_eq!(first.rect, Rect::new(0, 0, 494, 344));
+        assert_eq!(third.rect, Rect::new(0, 356, 494, 344));
+        assert_eq!(second.rect, Rect::new(506, 0, 494, 700));
+    }
+
     #[test]
     fn insertion_ignores_suspended_windows_but_preserves_their_tree_nodes() {
         let bounds = Rect::new(0, 0, 1280, 720);
