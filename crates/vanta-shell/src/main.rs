@@ -156,7 +156,7 @@ fn main() {
     let panel_layer =
         layer_shell.create_layer_surface(&qh, panel_surface, Layer::Top, Some("vanta-panel"), None);
     panel_layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
-    panel_layer.set_exclusive_zone(0);
+    panel_layer.set_exclusive_zone(BAR_H as i32);
     panel_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     panel_layer.set_size(0, BAR_H);
     panel_layer.commit();
