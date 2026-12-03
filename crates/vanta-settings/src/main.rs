@@ -1,3 +1,5 @@
+mod ipc;
+
 use std::time::Duration;
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
@@ -5,7 +7,7 @@ use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
     output::{OutputHandler, OutputState},
-    reexports::calloop::EventLoop,
+    reexports::calloop::{channel, EventLoop},
     reexports::calloop_wayland_source::WaylandSource,
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -27,6 +29,7 @@ use wayland_client::{
     protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
     Connection, QueueHandle,
 };
+use vanta_ipc::{Action, ActionResult, LayoutMode, RequestStatus};
 
 const INITIAL_WIDTH: u32 = 1100;
 const INITIAL_HEIGHT: u32 = 760;
@@ -49,6 +52,10 @@ struct Settings {
     selected_page: usize,
     appearance_theme: usize,
     accent_choice: usize,
+    ipc_client: ipc::IpcClient,
+    layout_mode: LayoutMode,
+    layout_status: String,
+    layout_request_id: Option<u64>,
     compositor: CompositorState,
     xdg_shell: XdgShell,
     shm: Shm,
@@ -68,6 +75,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut event_loop: EventLoop<Settings> = EventLoop::try_new()?;
     WaylandSource::new(conn.clone(), event_queue).insert(event_loop.handle())?;
+
+    let (ipc_sender, ipc_receiver) = channel::channel();
+    event_loop.handle().insert_source(ipc_receiver, |event, _, settings| {
+        match event {
+            channel::Event::Msg(event) => settings.handle_ipc_event(event),
+            channel::Event::Closed => {
+                settings.layout_status = "Compositor IPC connection closed".into();
+            }
+        }
+    })?;
+    let ipc_client = ipc::IpcClient::new(ipc_sender)?;
 
     let compositor = CompositorState::bind(&globals, &qh)?;
     let output_state = OutputState::new(&globals, &qh);
@@ -92,6 +110,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selected_page: 0,
         appearance_theme: 0,
         accent_choice: 0,
+        ipc_client,
+        layout_mode: LayoutMode::Adaptive,
+        layout_status: "Loading compositor layout settings…".into(),
+        layout_request_id: None,
         compositor,
         xdg_shell,
         shm,
@@ -103,6 +125,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         maximized: false,
         exit: false,
     };
+
+    match state.ipc_client.request(Action::GetLayoutMode) {
+        Ok(request_id) => state.layout_request_id = Some(request_id),
+        Err(error) => state.layout_status = error,
+    }
 
     while !state.exit {
         event_loop.dispatch(Duration::from_millis(16), &mut state)?;
@@ -320,6 +347,16 @@ fn overview_card_rect(width: u32, height: u32, index: u32) -> (u32, u32, u32, u3
     (SETTINGS_CONTENT_X, y, content_width, card_height)
 }
 
+fn layout_mode_label(mode: LayoutMode) -> &'static str {
+    match mode {
+        LayoutMode::Adaptive => "Adaptive",
+        LayoutMode::Manual => "Manual",
+        LayoutMode::Fractional => "Fractional",
+        LayoutMode::Floating => "Floating",
+        LayoutMode::MasterStack => "Master Stack",
+    }
+}
+
 fn settings_page_card_rect(width: u32, height: u32) -> (u32, u32, u32, u32) {
     let content_width = width
         .saturating_sub(SETTINGS_CONTENT_X + SETTINGS_CONTENT_RIGHT_MARGIN)
@@ -335,6 +372,50 @@ fn settings_page_card_rect(width: u32, height: u32) -> (u32, u32, u32, u32) {
 }
 
 impl Settings {
+    fn request_layout_mode(&mut self, mode: LayoutMode) {
+        if self.layout_request_id.is_some() {
+            return;
+        }
+
+        self.layout_status = format!("Applying {} layout…", layout_mode_label(mode));
+
+        match self.ipc_client.request(Action::SetLayoutMode { mode }) {
+            Ok(request_id) => self.layout_request_id = Some(request_id),
+            Err(error) => self.layout_status = error,
+        }
+    }
+
+    fn handle_ipc_event(&mut self, event: ipc::IpcEvent) {
+        if self.layout_request_id != Some(event.request_id) {
+            return;
+        }
+
+        self.layout_request_id = None;
+
+        match event.result {
+            Err(error) => {
+                self.layout_status = error;
+            }
+            Ok(response) => match (response.status, response.result) {
+                (RequestStatus::Completed, Some(ActionResult::LayoutMode { mode })) => {
+                    self.layout_mode = mode;
+                    self.layout_status =
+                        format!("Active layout: {}", layout_mode_label(mode));
+                }
+                (RequestStatus::Rejected | RequestStatus::Failed,
+                 Some(ActionResult::Err { message })) => {
+                    self.layout_status = message;
+                }
+                (RequestStatus::Completed, Some(ActionResult::Err { message })) => {
+                    self.layout_status = message;
+                }
+                (status, _) => {
+                    self.layout_status = format!("Unexpected compositor response: {status:?}");
+                }
+            },
+        }
+    }
+
     fn draw(&mut self, _conn: &Connection, qh: &QueueHandle<Self>) {
         let width = self.width;
         let height = self.height;
@@ -715,6 +796,104 @@ impl Settings {
                     14.0,
                     muted,
                 );
+            } else if self.selected_page == 3 {
+                let modes = [
+                    (
+                        LayoutMode::Adaptive,
+                        "Adaptive",
+                        "Automatically tile and reflow windows.",
+                    ),
+                    (
+                        LayoutMode::Manual,
+                        "Manual",
+                        "Choose window placement yourself.",
+                    ),
+                    (
+                        LayoutMode::Fractional,
+                        "Fractional",
+                        "Control the proportions of split areas.",
+                    ),
+                    (
+                        LayoutMode::Floating,
+                        "Floating",
+                        "Position and resize overlapping windows.",
+                    ),
+                    (
+                        LayoutMode::MasterStack,
+                        "Master Stack",
+                        "Keep one primary window beside a stack.",
+                    ),
+                ];
+
+                let gap = 14;
+                let option_width = card_width.saturating_sub(74) / 2;
+
+                for (index, (mode, label, description)) in modes.iter().enumerate() {
+                    let column = index % 2;
+                    let row = index / 2;
+                    let x = card_x + 30 + column as u32 * (option_width + gap);
+                    let y = card_y + 125 + row as u32 * 82;
+                    let selected = self.layout_mode == *mode;
+
+                    glass_rect(
+                        &mut canvas,
+                        width,
+                        height,
+                        x,
+                        y,
+                        option_width,
+                        68,
+                        12,
+                        if selected { active } else { sidebar },
+                    );
+
+                    draw_text(
+                        &mut canvas,
+                        width,
+                        height,
+                        label,
+                        x as f32 + 16.0,
+                        y as f32 + 27.0,
+                        16.0,
+                        white,
+                    );
+
+                    draw_text(
+                        &mut canvas,
+                        width,
+                        height,
+                        description,
+                        x as f32 + 16.0,
+                        y as f32 + 49.0,
+                        12.0,
+                        muted,
+                    );
+
+                    if selected {
+                        glass_rect(
+                            &mut canvas,
+                            width,
+                            height,
+                            x + 12,
+                            y + 63,
+                            option_width.saturating_sub(24),
+                            3,
+                            2,
+                            accent,
+                        );
+                    }
+                }
+
+                draw_text(
+                    &mut canvas,
+                    width,
+                    height,
+                    &self.layout_status,
+                    card_x as f32 + 30.0,
+                    (card_y + 395) as f32,
+                    14.0,
+                    muted,
+                );
             } else {
                 draw_text(
                     &mut canvas,
@@ -999,6 +1178,40 @@ impl PointerHandler for Settings {
                     if changed {
                         self.draw(conn, qh);
                         continue;
+                    }
+                }
+
+                // Window layout selection uses the same geometry as the rendered cards.
+                if self.selected_page == 3 && self.layout_request_id.is_none() {
+                    let modes = [
+                        LayoutMode::Adaptive,
+                        LayoutMode::Manual,
+                        LayoutMode::Fractional,
+                        LayoutMode::Floating,
+                        LayoutMode::MasterStack,
+                    ];
+
+                    let (card_x, card_y, card_width, _) =
+                        settings_page_card_rect(self.width, self.height);
+                    let gap = 14;
+                    let option_width = card_width.saturating_sub(74) / 2;
+
+                    for (index, mode) in modes.into_iter().enumerate() {
+                        let column = index % 2;
+                        let row = index / 2;
+                        let x0 = card_x + 30 + column as u32 * (option_width + gap);
+                        let y0 = card_y + 125 + row as u32 * 82;
+
+                        let inside_x = x >= x0 && x < x0.saturating_add(option_width);
+                        let inside_y = y >= y0 && y < y0.saturating_add(68);
+
+                        if inside_x && inside_y {
+                            if self.layout_mode != mode {
+                                self.request_layout_mode(mode);
+                                self.draw(conn, qh);
+                            }
+                            break;
+                        }
                     }
                 }
 

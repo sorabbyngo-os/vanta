@@ -2170,7 +2170,9 @@ name = "vanta-settings"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "serde_json",
  "smithay-client-toolkit",
+ "vanta-ipc",
  "wayland-client",
 ]
 
