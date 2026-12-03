@@ -3,7 +3,7 @@ use crate::{
     state::WindowTransition,
 };
 use smithay::{
-    desktop::Window,
+    desktop::{layer_map_for_output, Window},
     utils::{IsAlive, Logical, Point, Rectangle, Size},
 };
 use std::collections::HashSet;
@@ -216,6 +216,13 @@ pub(crate) fn set_window_maximized_protocol_state(window: &Window, maximized: bo
 }
 
 impl Vanta {
+    /// Return the output's usable work area after layer-shell reservations.
+    pub(crate) fn window_work_area(&self) -> Option<Rectangle<i32, Logical>> {
+        let output = self.output.as_ref()?;
+        let layer_map = layer_map_for_output(output);
+        Some(layer_map.non_exclusive_zone())
+    }
+
     /// Restore a window's geometry saved before it was maximized.
     fn restore_window_geometry(&mut self, id: u64, rect: Rectangle<i32, Logical>) {
         let Some(window) = self.windows.get(&id).cloned() else {
@@ -409,8 +416,7 @@ impl Vanta {
     /// Geometry used to validate explicit edits to Manual/Fractional trees.
     /// Mirrors the usable area calculation performed by relayout_windows.
     pub(crate) fn split_edit_bounds(&self) -> Option<(Rect, i32, MinSize)> {
-        let output = self.output.as_ref()?;
-        let area = self.space.output_geometry(output)?;
+        let area = self.window_work_area()?;
 
         let active_snaps: Vec<SnapTarget> = self
             .snapped_windows
@@ -461,11 +467,7 @@ impl Vanta {
             return;
         }
 
-        let Some(output) = self.output.clone() else {
-            return;
-        };
-
-        let Some(area) = self.space.output_geometry(&output) else {
+        let Some(area) = self.window_work_area() else {
             return;
         };
 
@@ -481,7 +483,7 @@ impl Vanta {
             })
             .collect();
 
-        // A maximized window owns the complete output until it is moved,
+        // A maximized window owns the complete usable work area until it is moved,
         // resized, or replaced by another snap target.
         if active_snaps
             .iter()
@@ -553,15 +555,18 @@ impl Vanta {
 
         let gap = 12;
         let min_size = MinSize::new(320, 240);
+        // Adaptive tiling has no window-count cap. Only require
+        // positive geometry; preferred tile sizes must not reject windows.
+        let adaptive_min_size = MinSize::new(1, 1);
 
         let focused_window = self.seat.get_keyboard().and_then(|keyboard| {
             let focused_surface = keyboard.current_focus()?;
 
-            self.windows.iter().find_map(|(&id, window)| {
+            tiled.iter().find_map(|(id, window)| {
                 window
                     .toplevel()
                     .is_some_and(|toplevel| toplevel.wl_surface() == &focused_surface)
-                    .then_some(id)
+                    .then_some(*id)
             })
         });
 
@@ -668,7 +673,7 @@ impl Vanta {
                                 &excluded_ids,
                                 bounds,
                                 gap,
-                                min_size,
+                                adaptive_min_size,
                             ) {
                                 tracing::warn!(
                                     window_id = *id,
@@ -686,7 +691,7 @@ impl Vanta {
                         projection.remove(id);
                     }
 
-                    match projection.layout(bounds, gap, min_size) {
+                    match projection.layout(bounds, gap, adaptive_min_size) {
                         Ok(items) => items
                             .into_iter()
                             .map(|item| (item.window_id, item.rect))

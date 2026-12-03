@@ -1302,6 +1302,56 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_minimum_supports_many_tiled_windows() {
+        let bounds = BOUNDS;
+        let adaptive_min = MinSize::new(1, 1);
+        let mut tree = SplitTree::new();
+
+        for window_id in 1..=24 {
+            tree.insert_projected(
+                window_id,
+                None,
+                &[],
+                bounds,
+                GAP,
+                adaptive_min,
+            )
+            .unwrap_or_else(|error| {
+                panic!("failed to insert window {window_id}: {error:?}")
+            });
+        }
+
+        let placements = tree.layout(bounds, GAP, adaptive_min).unwrap();
+        assert_eq!(placements.len(), 24);
+
+        for placement in &placements {
+            assert!(placement.rect.width > 0);
+            assert!(placement.rect.height > 0);
+            assert!(placement.rect.x >= bounds.x);
+            assert!(placement.rect.y >= bounds.y);
+            assert!(placement.rect.x + placement.rect.width <= bounds.x + bounds.width);
+            assert!(placement.rect.y + placement.rect.height <= bounds.y + bounds.height);
+        }
+
+        for (index, first) in placements.iter().enumerate() {
+            for second in placements.iter().skip(index + 1) {
+                let separated =
+                    first.rect.x + first.rect.width <= second.rect.x
+                    || second.rect.x + second.rect.width <= first.rect.x
+                    || first.rect.y + first.rect.height <= second.rect.y
+                    || second.rect.y + second.rect.height <= first.rect.y;
+
+                assert!(
+                    separated,
+                    "windows {} and {} overlap",
+                    first.window_id,
+                    second.window_id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn failed_insert_preserves_previous_tree() {
         let mut tree = SplitTree::new();
 

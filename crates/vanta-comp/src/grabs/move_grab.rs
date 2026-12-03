@@ -94,12 +94,9 @@ impl PointerGrab<Vanta> for MoveSurfaceGrab {
         let next_snap_target = if self.minimize_target {
             None
         } else {
-            data.output
-                .as_ref()
-                .and_then(|output| data.space.output_geometry(output))
-                .and_then(|output_geometry| {
-                    calculate_snap_target(event.location, output_geometry, SNAP_THRESHOLD)
-                })
+            data.window_work_area().and_then(|work_area| {
+                calculate_snap_target(event.location, work_area, SNAP_THRESHOLD)
+            })
         };
 
         if self.snap_target != next_snap_target {

@@ -55,9 +55,7 @@ impl XdgShellHandler for Vanta {
         }
 
         let location = self
-            .output
-            .as_ref()
-            .and_then(|output| self.space.output_geometry(output))
+            .window_work_area()
             .map(|area| {
                 let margin = if area.size.w >= 48 && area.size.h >= 48 {
                     12
