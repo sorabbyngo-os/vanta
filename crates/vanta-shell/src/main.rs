@@ -15,7 +15,7 @@ use std::{
 };
 
 use smithay_client_toolkit::reexports::{
-    calloop::{channel, EventLoop},
+    calloop::{EventLoop, channel},
     calloop_wayland_source::WaylandSource,
 };
 use smithay_client_toolkit::{
@@ -25,27 +25,28 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
-        keyboard::KeyboardHandler,
-        pointer::{PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT},
         Capability, SeatHandler, SeatState,
+        keyboard::KeyboardHandler,
+        pointer::{BTN_LEFT, PointerEvent, PointerEventKind, PointerHandler},
     },
     shell::{
+        WaylandSurface,
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
         },
-        WaylandSurface,
     },
-    shm::{slot::SlotPool, Shm, ShmHandler},
+    shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use vanta_apps::Application;
 use vanta_ipc::{
     Action, ActionResult, ApplicationInstanceInfo, ApplicationInstanceState, MinimizedWindowInfo,
+    OverviewWindowInfo,
 };
 use wayland_client::{
+    Connection, QueueHandle,
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-    Connection, QueueHandle,
 };
 
 const BAR_H: u32 = render::theme::PANEL_HEIGHT;
@@ -233,6 +234,7 @@ fn main() {
         active_workspace: 0,
         workspace_sync_request_id: None,
         application_sync_request_id: None,
+        dock_activation_request: None,
         application_instances: Vec::new(),
         minimized_windows: Vec::new(),
         dock_icon_cache: None,
@@ -471,11 +473,35 @@ struct VantaShell {
     active_workspace: u32,
     workspace_sync_request_id: Option<u64>,
     application_sync_request_id: Option<u64>,
+    dock_activation_request: Option<(u64, String, DockActivationStage)>,
     application_instances: Vec<ApplicationInstanceInfo>,
     minimized_windows: Vec<MinimizedWindowInfo>,
     dock_icon_cache: Option<render::dock::IconCache>,
     dock_background_cache: Option<render::dock::DockBackgroundCache>,
     ipc_client: ipc::IpcClient,
+}
+
+fn window_matches_application(window: &OverviewWindowInfo, application: &Application) -> bool {
+    let Some(window_app_id) = window.app_id.as_deref() else {
+        return false;
+    };
+
+    let desktop_id = application
+        .id
+        .strip_suffix(".desktop")
+        .unwrap_or(&application.id);
+
+    window_app_id.eq_ignore_ascii_case(desktop_id)
+        || application
+            .startup_wm_class
+            .as_deref()
+            .is_some_and(|class| window_app_id.eq_ignore_ascii_case(class))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DockActivationStage {
+    Inspect,
+    Activate,
 }
 
 impl VantaShell {
@@ -648,8 +674,31 @@ impl VantaShell {
             self.application_sync_request_id = None;
         }
 
+        let dock_request = self
+            .dock_activation_request
+            .as_ref()
+            .filter(|(request_id, _, _)| *request_id == event.request_id)
+            .map(|(_, application_id, stage)| (application_id.clone(), *stage));
+
+        if dock_request.is_some() {
+            self.dock_activation_request = None;
+        }
+
         match event.result {
             Ok(response) => match response.result {
+                Some(ActionResult::OverviewData {
+                    workspaces,
+                    active_index,
+                }) => {
+                    if let Some((application_id, DockActivationStage::Inspect)) = dock_request {
+                        self.activate_or_launch_dock_application(
+                            &application_id,
+                            &workspaces,
+                            active_index,
+                        );
+                    }
+                }
+
                 Some(ActionResult::Workspaces {
                     count,
                     active_index,
@@ -694,6 +743,18 @@ impl VantaShell {
                     }
                 }
 
+                Some(ActionResult::Err { message }) => {
+                    eprintln!(
+                        "vanta-shell: IPC request {} was rejected: {}",
+                        event.request_id, message
+                    );
+                    if let Some((application_id, DockActivationStage::Activate)) = dock_request {
+                        self.launch_dock_application(&application_id);
+                    }
+                }
+
+                Some(ActionResult::Ok) => {}
+
                 Some(other) => {
                     eprintln!(
                         "vanta-shell: IPC request {} returned {:?}",
@@ -709,6 +770,10 @@ impl VantaShell {
                     "vanta-shell: IPC request {} failed: {}",
                     event.request_id, error
                 );
+
+                if let Some((application_id, _)) = dock_request {
+                    self.launch_dock_application(&application_id);
+                }
             }
         }
     }
@@ -1088,16 +1153,78 @@ impl VantaShell {
         self.request_application_grid_redraw();
     }
 
-    fn queue_application_launch(&self, application: &Application) -> Result<(), String> {
-        if application.dbus_activatable {
-            self.application_worker.launch(application.id.clone())
+    fn activate_or_launch_dock_application(
+        &mut self,
+        application_id: &str,
+        workspaces: &[vanta_ipc::OverviewWorkspaceInfo],
+        active_index: u32,
+    ) {
+        let Some(application) = self
+            .applications
+            .iter()
+            .find(|application| application.id == application_id)
+            .cloned()
+        else {
+            eprintln!("vanta-shell: dock application not found: {application_id}");
+            return;
+        };
+
+        let active_windows = workspaces
+            .iter()
+            .find(|workspace| workspace.index == active_index)
+            .into_iter()
+            .flat_map(|workspace| workspace.windows.iter());
+
+        let other_windows = workspaces
+            .iter()
+            .filter(|workspace| workspace.index != active_index)
+            .flat_map(|workspace| workspace.windows.iter());
+
+        let window_id = active_windows
+            .chain(other_windows)
+            .find(|window| window_matches_application(window, &application))
+            .map(|window| window.id);
+
+        if let Some(id) = window_id {
+            match self.ipc_client.request(Action::ActivateWindow { id }) {
+                Ok(request_id) => {
+                    self.dock_activation_request = Some((
+                        request_id,
+                        application_id.to_owned(),
+                        DockActivationStage::Activate,
+                    ));
+                }
+                Err(error) => {
+                    eprintln!("vanta-shell: cannot activate dock window {id}: {error}");
+                    self.launch_dock_application(application_id);
+                }
+            }
         } else {
-            self.ipc_client
-                .request(Action::LaunchApplication {
-                    application_id: application.id.clone(),
-                })
-                .map(|_| ())
+            self.launch_dock_application(application_id);
         }
+    }
+
+    fn launch_dock_application(&self, application_id: &str) {
+        let Some(application) = self
+            .applications
+            .iter()
+            .find(|application| application.id == application_id)
+        else {
+            eprintln!("vanta-shell: dock application not found: {application_id}");
+            return;
+        };
+
+        if let Err(error) = self.queue_application_launch(application) {
+            eprintln!("vanta-shell: cannot queue dock application {application_id}: {error}");
+        }
+    }
+
+    fn queue_application_launch(&self, application: &Application) -> Result<(), String> {
+        self.ipc_client
+            .request(Action::LaunchApplication {
+                application_id: application.id.clone(),
+            })
+            .map(|_| ())
     }
 
     fn launch_grid_application(&mut self, index: usize) {
@@ -1556,20 +1683,24 @@ impl PointerHandler for VantaShell {
                 .is_some_and(|layer| &event.surface == layer.wl_surface());
 
             let pointer_event_name = match &event.kind {
-                PointerEventKind::Press { button: BTN_LEFT, .. } => Some("press"),
-                PointerEventKind::Release { button: BTN_LEFT, .. } => Some("release"),
+                PointerEventKind::Press {
+                    button: BTN_LEFT, ..
+                } => Some("press"),
+                PointerEventKind::Release {
+                    button: BTN_LEFT, ..
+                } => Some("release"),
                 _ => None,
             };
 
             if let Some(kind) = pointer_event_name {
-                let is_grid_surface = self.application_grid_layer
+                let is_grid_surface = self
+                    .application_grid_layer
                     .as_ref()
                     .is_some_and(|layer| &event.surface == layer.wl_surface());
 
                 eprintln!(
                     "VANTA_POINTER_EVENT: kind={} dock={} grid={} position=({:.1},{:.1})",
-                    kind, is_dock_surface, is_grid_surface,
-                    event.position.0, event.position.1
+                    kind, is_dock_surface, is_grid_surface, event.position.0, event.position.1
                 );
             }
 
@@ -1906,7 +2037,7 @@ impl PointerHandler for VantaShell {
                 continue;
             }
 
-            // Launch an installed application from its dock slot.
+            // Activate an existing application window, or launch the app if none exists.
             let pinned_applications = self.pinned_applications();
             if let Some(index) =
                 render::dock::dock_application_at(x, y, &pinned_applications, self.dock_width)
@@ -1914,10 +2045,17 @@ impl PointerHandler for VantaShell {
                 if let Some(application) = pinned_applications.get(index) {
                     let application_id = application.id.clone();
 
-                    if let Err(error) = self.queue_application_launch(application) {
-                        eprintln!(
-                            "vanta-shell: cannot queue dock application {application_id}: {error}"
-                        );
+                    match self.ipc_client.request(Action::GetOverviewData) {
+                        Ok(request_id) => {
+                            self.dock_activation_request =
+                                Some((request_id, application_id, DockActivationStage::Inspect));
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "vanta-shell: cannot inspect windows for dock application                                  {application_id}: {error}"
+                            );
+                            self.launch_dock_application(&application_id);
+                        }
                     }
                 }
 

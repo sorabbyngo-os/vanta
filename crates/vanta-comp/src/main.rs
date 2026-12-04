@@ -40,6 +40,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         instance_manager,
         application_catalog,
     );
+    // Application children must connect to this compositor, not the host desktop.
+    state.instance_manager.set_child_environment(vec![(
+        std::ffi::OsString::from("WAYLAND_DISPLAY"),
+        state.socket_name.clone(),
+    )]);
+
     let compositor_init_ms = startup_started.elapsed().as_secs_f64() * 1000.0;
     eprintln!("VANTA_TIMING compositor_init_ms={compositor_init_ms:.3}");
     tracing::info!(compositor_init_ms, "Vanta compositor initialized");

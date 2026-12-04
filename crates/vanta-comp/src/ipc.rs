@@ -17,7 +17,7 @@ use std::{
 use smithay::reexports::calloop::{channel, channel::Event, EventLoop};
 use vanta_app_platform::{
     instance::InstanceManager,
-    launch::{prepare_launch, LaunchInput, LaunchPlan},
+    launch::{prepare_process_launch, LaunchInput, LaunchPlan},
     ApplicationCatalog,
 };
 use vanta_ipc::{Action, ActionResult, Request, RequestStatus, Response, PROTOCOL_VERSION};
@@ -356,7 +356,7 @@ fn execute_launch(
         uris: Vec::new(),
     };
 
-    let plan = match prepare_launch(application, &input) {
+    let plan = match prepare_process_launch(application, &input) {
         Ok(plan) => plan,
         Err(error) => {
             return error_response(
