@@ -101,7 +101,6 @@ fn application_worker_loop(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-
     }
 }
 

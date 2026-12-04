@@ -688,6 +688,7 @@ pub fn init_winit(
                     }
                 }
                 WinitEvent::CloseRequested => {
+                    eprintln!("[VANTA-SHUTDOWN] Winit CloseRequested received");
                     state.loop_signal.stop();
                 }
                 _ => (),

@@ -20,9 +20,7 @@ use vanta_app_platform::{
     launch::{prepare_launch, LaunchInput, LaunchPlan},
     ApplicationCatalog,
 };
-use vanta_ipc::{
-    Action, ActionResult, Request, RequestStatus, Response, PROTOCOL_VERSION,
-};
+use vanta_ipc::{Action, ActionResult, Request, RequestStatus, Response, PROTOCOL_VERSION};
 
 use crate::Vanta;
 
@@ -76,12 +74,8 @@ impl LaunchWorker {
                         LaunchCommand::Shutdown => break,
                     };
 
-                    let response = execute_launch(
-                        job.request_id,
-                        &job.application_id,
-                        &catalog,
-                        &manager,
-                    );
+                    let response =
+                        execute_launch(job.request_id, &job.application_id, &catalog, &manager);
 
                     if completion_sender
                         .send(IpcEvent::LaunchCompleted {
@@ -164,11 +158,7 @@ pub fn start(
 
     let (sender, receiver) = channel::channel::<IpcEvent>();
 
-    let launch_worker = LaunchWorker::start(
-        instance_manager,
-        application_catalog,
-        sender.clone(),
-    )?;
+    let launch_worker = LaunchWorker::start(instance_manager, application_catalog, sender.clone())?;
     let launch_sender = launch_worker.sender.clone();
 
     event_loop
@@ -187,9 +177,7 @@ pub fn start(
                                 reply: message.reply.clone(),
                             };
 
-                            if let Err(error) =
-                                launch_sender.send(LaunchCommand::Launch(job))
-                            {
+                            if let Err(error) = launch_sender.send(LaunchCommand::Launch(job)) {
                                 if let LaunchCommand::Launch(job) = error.0 {
                                     let response = error_response(
                                         job.request_id,
@@ -200,8 +188,7 @@ pub fn start(
                                 }
                             }
                         } else {
-                            let response =
-                                state.dispatch_ipc_request(message.request);
+                            let response = state.dispatch_ipc_request(message.request);
 
                             if let Some(sender) = state.native_redraw_sender.as_ref() {
                                 let _ = sender.send(());
@@ -338,12 +325,7 @@ fn handle_client(stream: UnixStream, sender: &channel::Sender<IpcEvent>) {
     }
 }
 
-
-fn error_response(
-    request_id: u64,
-    status: RequestStatus,
-    message: String,
-) -> Response {
+fn error_response(request_id: u64, status: RequestStatus, message: String) -> Response {
     Response {
         protocol_version: PROTOCOL_VERSION,
         request_id,

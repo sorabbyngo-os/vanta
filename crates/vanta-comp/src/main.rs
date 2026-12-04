@@ -16,12 +16,9 @@ mod state;
 mod winit;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
-use std::sync::Arc;
-use vanta_app_platform::{
-    instance::InstanceManager,
-    ApplicationCatalog,
-};
 pub use state::Vanta;
+use std::sync::Arc;
+use vanta_app_platform::{instance::InstanceManager, ApplicationCatalog};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_logging();
@@ -87,10 +84,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend_setup_ms = backend_started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(backend_setup_ms, "Vanta backend and shell setup completed");
 
-    event_loop.run(None, &mut state, move |_| {
+    if let Err(error) = event_loop.run(None, &mut state, move |_| {
         // Vanta is running
-    })?;
+    }) {
+        eprintln!("[VANTA-EVENT-LOOP-ERROR] {error:?}");
+        return Err(error.into());
+    }
 
+    eprintln!("[VANTA-SHUTDOWN] event_loop.run returned normally");
     Ok(())
 }
 

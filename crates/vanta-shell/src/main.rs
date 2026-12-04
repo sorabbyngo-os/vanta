@@ -40,8 +40,7 @@ use smithay_client_toolkit::{
 };
 use vanta_apps::Application;
 use vanta_ipc::{
-    Action, ActionResult, ApplicationInstanceInfo, ApplicationInstanceState,
-    MinimizedWindowInfo,
+    Action, ActionResult, ApplicationInstanceInfo, ApplicationInstanceState, MinimizedWindowInfo,
 };
 use wayland_client::{
     globals::registry_queue_init,
@@ -287,9 +286,10 @@ fn main() {
     let benchmark_interval = Duration::from_millis(33);
 
     while !shell.exit {
-        event_loop
-            .dispatch(Duration::from_millis(16), &mut shell)
-            .unwrap();
+        if let Err(error) = event_loop.dispatch(Duration::from_millis(16), &mut shell) {
+            eprintln!("vanta-shell: Wayland event dispatch failed: {error:?}");
+            break;
+        }
 
         shell.flush_quick_settings_redraw();
         shell.flush_application_grid_redraw();
@@ -977,6 +977,10 @@ impl VantaShell {
     }
 
     fn close_application_grid(&mut self) {
+        eprintln!(
+            "VANTA_APP_GRID_CLOSE_CALLER:\n{}",
+            std::backtrace::Backtrace::force_capture()
+        );
         self.application_grid_layer = None;
         self.application_grid_redraw_pending = false;
         self.application_grid_first_configure = true;
@@ -987,7 +991,7 @@ impl VantaShell {
     }
 
     fn request_application_grid_redraw(&mut self) {
-        if self.application_grid_layer.is_some() {
+        if self.application_grid_layer.is_some() && !self.application_grid_first_configure {
             self.application_grid_redraw_pending = true;
         }
     }
@@ -1136,9 +1140,12 @@ impl VantaShell {
                 application.startup_wm_class.as_ref().is_some_and(|class| {
                     self.application_instances.iter().any(|instance| {
                         instance.state == ApplicationInstanceState::Running
-                            && instance.startup_wm_class.as_ref().is_some_and(
-                                |running_class| running_class.eq_ignore_ascii_case(class),
-                            )
+                            && instance
+                                .startup_wm_class
+                                .as_ref()
+                                .is_some_and(|running_class| {
+                                    running_class.eq_ignore_ascii_case(class)
+                                })
                     })
                 })
             })
@@ -1547,6 +1554,24 @@ impl PointerHandler for VantaShell {
                 .dock_layer
                 .as_ref()
                 .is_some_and(|layer| &event.surface == layer.wl_surface());
+
+            let pointer_event_name = match &event.kind {
+                PointerEventKind::Press { button: BTN_LEFT, .. } => Some("press"),
+                PointerEventKind::Release { button: BTN_LEFT, .. } => Some("release"),
+                _ => None,
+            };
+
+            if let Some(kind) = pointer_event_name {
+                let is_grid_surface = self.application_grid_layer
+                    .as_ref()
+                    .is_some_and(|layer| &event.surface == layer.wl_surface());
+
+                eprintln!(
+                    "VANTA_POINTER_EVENT: kind={} dock={} grid={} position=({:.1},{:.1})",
+                    kind, is_dock_surface, is_grid_surface,
+                    event.position.0, event.position.1
+                );
+            }
 
             if is_dock_surface && matches!(&event.kind, PointerEventKind::Enter { .. }) {
                 if let Err(error) = self.ipc_client.request(Action::ListMinimizedWindows) {
