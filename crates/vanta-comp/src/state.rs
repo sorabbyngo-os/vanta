@@ -819,6 +819,32 @@ impl Vanta {
         }
     }
 
+    /// Activate a window, switching workspaces and restoring it if necessary.
+    pub fn activate_window(&mut self, id: u64) -> Result<(), String> {
+        let window = self
+            .windows
+            .get(&id)
+            .ok_or_else(|| format!("Unknown window ID: {id}"))?;
+
+        if !window.alive() {
+            return Err(format!("Window {id} is no longer alive"));
+        }
+
+        let workspace = self
+            .window_workspaces
+            .get(&id)
+            .copied()
+            .ok_or_else(|| format!("Window {id} has no workspace assignment"))?;
+
+        if self.minimized_windows.contains_key(&id) {
+            self.restore_window(id)?;
+        } else {
+            self.switch_workspace(workspace)?;
+        }
+
+        self.focus_window(id)
+    }
+
     /// Focus a registered, live, mapped window by its stable Vanta ID.
     pub fn focus_window(&mut self, id: u64) -> Result<(), String> {
         self.focus_window_with_serial(id, SERIAL_COUNTER.next_serial())
@@ -1545,6 +1571,11 @@ impl Vanta {
                     ),
                 }
             }
+
+            Action::ActivateWindow { id } => match self.activate_window(id) {
+                Ok(()) => response(RequestStatus::Completed, ActionResult::Ok),
+                Err(message) => response(RequestStatus::Rejected, ActionResult::Err { message }),
+            },
 
             Action::FocusWindow { id } => match self.focus_window(id) {
                 Ok(()) => response(RequestStatus::Completed, ActionResult::Ok),

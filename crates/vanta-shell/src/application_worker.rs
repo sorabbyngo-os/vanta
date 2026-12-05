@@ -8,8 +8,8 @@ use std::{
 use smithay_client_toolkit::reexports::calloop::channel;
 
 use vanta_apps::{
-    launch::{activate_dbus_blocking, prepare_launch, LaunchInput, LaunchPlan},
     Application, ApplicationCatalog,
+    launch::{LaunchInput, LaunchPlan, activate_dbus_blocking, prepare_launch},
 };
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(30);

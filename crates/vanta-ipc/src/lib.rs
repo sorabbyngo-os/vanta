@@ -127,6 +127,10 @@ pub enum Action {
     },
     /// Retrieve compositor-owned application instance state.
     ListApplicationInstances,
+    /// Switch to the window's workspace, restore it if minimized, and focus it.
+    ActivateWindow {
+        id: u64,
+    },
     FocusWindow {
         id: u64,
     },

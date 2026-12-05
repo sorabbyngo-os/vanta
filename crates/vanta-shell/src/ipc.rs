@@ -4,15 +4,16 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     sync::{
+        Arc,
         atomic::{AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::Duration,
 };
 
 use smithay_client_toolkit::reexports::calloop::channel;
-use vanta_ipc::{Action, Request, Response, PROTOCOL_VERSION};
+use vanta_ipc::{Action, PROTOCOL_VERSION, Request, Response};
 
 const CLIENT_ID: &str = "vanta-shell";
 const MAX_FRAME_SIZE: usize = 8 * 1024;
@@ -163,7 +164,7 @@ fn read_frame(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
                 return Err(
                     "Compositor closed the IPC connection before sending a complete response"
                         .into(),
-                )
+                );
             }
             Ok(_) if byte[0] == b'\n' => return Ok(frame),
             Ok(_) => {
