@@ -13,7 +13,7 @@ use smithay::{
         protocol::{wl_output, wl_surface::WlSurface},
         Resource,
     },
-    utils::Serial,
+    utils::{IsAlive, Serial},
     wayland::{
         output::OutputHandler,
         pointer_constraints::PointerConstraintsHandler,
@@ -142,6 +142,14 @@ impl WlrLayerShellHandler for Vanta {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        let destroyed_wl_surface = surface.wl_surface().clone();
+        let owned_keyboard_focus = self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .as_ref()
+            == Some(&destroyed_wl_surface);
+
         if let Some((mut map, layer)) = self.space.outputs().find_map(|output| {
             let map = layer_map_for_output(output);
 
@@ -153,6 +161,34 @@ impl WlrLayerShellHandler for Vanta {
             layer.map(|layer| (map, layer))
         }) {
             map.unmap_layer(&layer);
+        }
+
+        // Restore application focus only when this layer actually owned it.
+        if owned_keyboard_focus {
+            let fallback_id = self.space.elements().rev().find_map(|candidate| {
+                self.windows.iter().find_map(|(&candidate_id, registered)| {
+                    (registered == candidate
+                        && !self.transitions.contains_key(&candidate_id)
+                        && candidate.alive())
+                    .then_some(candidate_id)
+                })
+            });
+
+            if let Some(fallback_id) = fallback_id {
+                if let Err(error) = self.focus_window_with_serial(
+                    fallback_id,
+                    smithay::utils::SERIAL_COUNTER.next_serial(),
+                ) {
+                    eprintln!("vanta-comp: failed to restore application focus: {error}");
+                    let _ = self.clear_focus_with_serial(
+                        smithay::utils::SERIAL_COUNTER.next_serial(),
+                    );
+                }
+            } else if let Err(error) = self.clear_focus_with_serial(
+                smithay::utils::SERIAL_COUNTER.next_serial(),
+            ) {
+                eprintln!("vanta-comp: failed to clear focus after layer destruction: {error}");
+            }
         }
     }
 }

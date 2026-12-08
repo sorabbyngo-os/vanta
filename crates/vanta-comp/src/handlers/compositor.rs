@@ -1,5 +1,6 @@
 use crate::{grabs::resize_grab, state::ClientState, Vanta};
 use smithay::{
+    utils::IsAlive,
     backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
     desktop::layer_map_for_output,
     reexports::wayland_server::{
@@ -13,7 +14,7 @@ use smithay::{
             CompositorState,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
-        shell::wlr_layer::WlrLayerShellHandler,
+        shell::wlr_layer::{Layer, WlrLayerShellHandler},
         shm::{ShmHandler, ShmState},
     },
 };
@@ -32,13 +33,36 @@ impl CompositorHandler for Vanta {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
 
-        let layer_surface = self
-            .shell_state()
-            .layer_surfaces()
+        let known_layer_surfaces: Vec<_> =
+            self.shell_state().layer_surfaces().collect();
+
+        if !known_layer_surfaces.is_empty() {
+            let alive_count = known_layer_surfaces
+                .iter()
+                .filter(|layer| layer.alive())
+                .count();
+
+            let matching_count = known_layer_surfaces
+                .iter()
+                .filter(|layer| layer.wl_surface() == surface)
+                .count();
+
+            eprintln!(
+                "vanta-comp: layer commit diagnostic: registered={} alive={} matching={}",
+                known_layer_surfaces.len(),
+                alive_count,
+                matching_count,
+            );
+        }
+
+        let layer_surface = known_layer_surfaces
+            .into_iter()
             .find(|layer| layer.wl_surface() == surface);
 
         if let Some(layer_surface) = layer_surface {
             layer_surface.send_pending_configure();
+
+            let mut exclusive_focus = None;
 
             for output in self.space.outputs() {
                 let mut map = layer_map_for_output(output);
@@ -52,6 +76,76 @@ impl CompositorHandler for Vanta {
                     map.arrange();
                     let geometry = map.layer_geometry(&layer);
                     eprintln!("vanta-comp: arranged layer geometry={geometry:?}");
+                }
+
+                for candidate in map.layers() {
+                    let state = candidate.cached_state();
+
+                    eprintln!(
+                        "VANTA_LAYER_STATE: namespace={} layer={:?} keyboard={:?} focusable={} alive={}",
+                        candidate.namespace(),
+                        candidate.layer(),
+                        state.keyboard_interactivity,
+                        candidate.can_receive_keyboard_focus(),
+                        candidate.alive(),
+                    );
+                }
+
+                for candidate in map.layers() {
+                    let state = candidate.cached_state();
+
+                    eprintln!(
+                        "VANTA_LAYER_STATE: namespace={} layer={:?} keyboard={:?} focusable={} alive={}",
+                        candidate.namespace(),
+                        candidate.layer(),
+                        state.keyboard_interactivity,
+                        candidate.can_receive_keyboard_focus(),
+                        candidate.alive(),
+                    );
+                }
+
+                // Prefer Overlay, then Top; select the topmost Exclusive surface.
+                exclusive_focus = map
+                    .layers_on(Layer::Overlay)
+                    .rev()
+                    .chain(map.layers_on(Layer::Top).rev())
+                    .find(|candidate| {
+                        candidate.cached_state().keyboard_interactivity
+                            == smithay::wayland::shell::wlr_layer::KeyboardInteractivity::Exclusive
+                    })
+                    .map(|candidate| candidate.wl_surface().clone());
+
+                if exclusive_focus.is_some() {
+                    break;
+                }
+            }
+
+            // Apply focus after the output iteration releases its immutable borrow.
+            if let Some(target) = exclusive_focus {
+                let current = self
+                    .seat
+                    .get_keyboard()
+                    .and_then(|keyboard| keyboard.current_focus());
+
+                if current.as_ref() != Some(&target) {
+                    if let Some(keyboard) = self.seat.get_keyboard() {
+                        let mapped_windows: Vec<_> =
+                            self.space.elements().cloned().collect();
+
+                        for window in mapped_windows {
+                            window.set_activated(false);
+                            if let Some(toplevel) = window.toplevel() {
+                                toplevel.send_pending_configure();
+                            }
+                        }
+
+                        keyboard.set_focus(
+                            self,
+                            Some(target),
+                            smithay::utils::SERIAL_COUNTER.next_serial(),
+                        );
+                        eprintln!("vanta-comp: exclusive layer received keyboard focus");
+                    }
                 }
             }
         }

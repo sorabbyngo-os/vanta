@@ -24,9 +24,12 @@ pub fn draw(
     height: u32,
     applications: &[Application],
     selected: usize,
+    hovered: Option<usize>,
+    keyboard_navigation: bool,
     running_ids: &[String],
     pinned_ids: &[String],
     query: &str,
+    search_focused: bool,
 ) {
     if width < 420 || height < 360 {
         return;
@@ -78,7 +81,14 @@ pub fn draw(
     let search_y = panel_y + 82;
     let search_width = panel_width - 48;
 
-    canvas.rounded_rect(search_x, search_y, search_width, 44, 13, SEARCH_BG);
+    canvas.rounded_rect(
+        search_x,
+        search_y,
+        search_width,
+        44,
+        13,
+        if search_focused { 0xCC52698A } else { SEARCH_BG },
+    );
 
     canvas.rounded_rect(search_x + 12, search_y + 12, 18, 18, 9, ACCENT);
 
@@ -86,7 +96,7 @@ pub fn draw(
         canvas,
         (search_x + 42) as f32,
         (search_y + 28) as f32,
-        if query.is_empty() {
+        if query.is_empty() && !search_focused {
             "Search applications..."
         } else {
             query
@@ -94,6 +104,20 @@ pub fn draw(
         if query.is_empty() { MUTED } else { TEXT },
         14.0,
     );
+
+    if search_focused {
+        let caret_x = (search_x + 42) as f32
+            + font.text_width(query, 14.0)
+            + 2.0;
+        canvas.rounded_rect(
+            caret_x as u32,
+            search_y + 13,
+            2,
+            18,
+            1,
+            ACCENT,
+        );
+    }
 
     let grid_x = panel_x + 24;
     let grid_y = search_y + 62;
@@ -114,7 +138,8 @@ pub fn draw(
 
         let x = grid_x + column as u32 * (card_width + GAP);
         let y = grid_y + row as u32 * (row_height + GAP);
-        let selected_card = index == selected;
+        let selected_card = hovered == Some(index)
+            || (keyboard_navigation && hovered.is_none() && index == selected);
         let is_running = running_ids.iter().any(|id| id == &application.id);
         let is_pinned = pinned_ids.iter().any(|id| id == &application.id);
 

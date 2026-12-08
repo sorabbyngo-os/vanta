@@ -210,7 +210,10 @@ fn main() {
         application_grid_redraw_pending: false,
         application_grid_query: String::new(),
         application_grid_selected: 0,
+        application_grid_hovered: None,
+        application_grid_keyboard_navigation: false,
         application_grid_keyboard_focused: false,
+        application_grid_search_focused: false,
         quick_settings_expanded: render::quick_settings::ConnectivityPanel::None,
         quick_settings_workspaces_hovered: false,
         quick_settings_add_workspace_hovered: false,
@@ -439,7 +442,10 @@ struct VantaShell {
     application_grid_redraw_pending: bool,
     application_grid_query: String,
     application_grid_selected: usize,
+    application_grid_hovered: Option<usize>,
+    application_grid_keyboard_navigation: bool,
     application_grid_keyboard_focused: bool,
+    application_grid_search_focused: bool,
     quick_settings_expanded: render::quick_settings::ConnectivityPanel,
     quick_settings_workspaces_hovered: bool,
     quick_settings_add_workspace_hovered: bool,
@@ -1012,7 +1018,10 @@ impl VantaShell {
 
         self.application_grid_query.clear();
         self.application_grid_selected = 0;
+        self.application_grid_hovered = None;
+        self.application_grid_keyboard_navigation = false;
         self.application_grid_keyboard_focused = false;
+        self.application_grid_search_focused = true;
 
         let surface = self.compositor.create_surface(qh);
         let layer = self.layer_shell.create_layer_surface(
@@ -1024,7 +1033,7 @@ impl VantaShell {
         );
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         layer.set_exclusive_zone(0);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.set_size(0, 0);
         layer.commit();
 
@@ -1050,8 +1059,11 @@ impl VantaShell {
         self.application_grid_redraw_pending = false;
         self.application_grid_first_configure = true;
         self.application_grid_keyboard_focused = false;
+        self.application_grid_search_focused = false;
         self.application_grid_query.clear();
         self.application_grid_selected = 0;
+        self.application_grid_hovered = None;
+        self.application_grid_keyboard_navigation = false;
         eprintln!("vanta-shell: application grid closed");
     }
 
@@ -1250,17 +1262,15 @@ impl VantaShell {
             return;
         };
 
+        let total_started = std::time::Instant::now();
+        let stage_started = std::time::Instant::now();
         let applications = self.filtered_applications();
-        eprintln!(
-            "VANTA_APP_GRID: draw requested apps={} query={:?} selected={}",
-            applications.len(),
-            self.application_grid_query,
-            self.application_grid_selected
-        );
+        let filter_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
         if self.application_grid_selected >= applications.len() {
             self.application_grid_selected = applications.len().saturating_sub(1);
         }
 
+        let stage_started = std::time::Instant::now();
         let running_application_ids: Vec<String> = applications
             .iter()
             .filter(|application| {
@@ -1278,6 +1288,7 @@ impl VantaShell {
             })
             .map(|application| application.id.clone())
             .collect();
+        let running_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
 
         let Some(pool) = self.application_grid_pool.as_mut() else {
             return;
@@ -1285,12 +1296,12 @@ impl VantaShell {
 
         let width = self.application_grid_width;
         let height = self.application_grid_height;
-        eprintln!("VANTA_APP_GRID: buffer dimensions={}x{}", width, height);
         if width == 0 || height == 0 {
             return;
         }
 
         let stride = width as i32 * 4;
+        let stage_started = std::time::Instant::now();
         let (buffer, canvas) = pool
             .create_buffer(
                 width as i32,
@@ -1299,7 +1310,9 @@ impl VantaShell {
                 wl_shm::Format::Argb8888,
             )
             .expect("application grid shm buffer");
+        let buffer_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
 
+        let stage_started = std::time::Instant::now();
         {
             let mut frame = render::primitives::Canvas::new(canvas, width, height);
             frame.clear(0x00000000);
@@ -1310,16 +1323,27 @@ impl VantaShell {
                 height,
                 &applications,
                 self.application_grid_selected,
+                self.application_grid_hovered,
+                self.application_grid_keyboard_navigation,
                 &running_application_ids,
                 &self.dock_preferences.pinned,
                 &self.application_grid_query,
+                self.application_grid_search_focused,
             );
         }
+        let render_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
 
+        let stage_started = std::time::Instant::now();
         let surface = layer.wl_surface();
         surface.damage_buffer(0, 0, width as i32, height as i32);
         buffer.attach_to(surface).unwrap();
         layer.commit();
+        let commit_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
+
+        eprintln!(
+            "VANTA_APP_GRID_PROFILE filter={filter_ms:.2}ms running={running_ms:.2}ms buffer={buffer_ms:.2}ms render={render_ms:.2}ms commit={commit_ms:.2}ms total={:.2}ms",
+            total_started.elapsed().as_secs_f64() * 1000.0
+        );
     }
 }
 
@@ -1529,20 +1553,33 @@ impl KeyboardHandler for VantaShell {
         }
 
         use smithay_client_toolkit::seat::keyboard::Keysym;
+
         let count = self.filtered_applications().len().min(16);
         let columns = 4usize;
 
         if self.keyboard_modifiers.ctrl {
             match event.keysym {
                 Keysym::p | Keysym::P => {
+                    self.application_grid_keyboard_navigation = true;
+                    self.application_grid_search_focused = false;
+                    self.application_grid_hovered = None;
+                    self.request_application_grid_redraw();
                     self.toggle_selected_application_pin();
                     return;
                 }
                 Keysym::Left => {
+                    self.application_grid_keyboard_navigation = true;
+                    self.application_grid_search_focused = false;
+                    self.application_grid_hovered = None;
+                    self.request_application_grid_redraw();
                     self.move_selected_pin(-1);
                     return;
                 }
                 Keysym::Right => {
+                    self.application_grid_keyboard_navigation = true;
+                    self.application_grid_search_focused = false;
+                    self.application_grid_hovered = None;
+                    self.request_application_grid_redraw();
                     self.move_selected_pin(1);
                     return;
                 }
@@ -1552,39 +1589,75 @@ impl KeyboardHandler for VantaShell {
 
         match event.keysym {
             Keysym::Escape => self.close_application_grid(),
+
             Keysym::BackSpace => {
-                self.application_grid_query.pop();
-                self.application_grid_selected = 0;
-                self.request_application_grid_redraw();
+                if !self.application_grid_query.is_empty() {
+                    self.application_grid_query.pop();
+                    self.application_grid_selected = 0;
+                    self.application_grid_hovered = None;
+                    self.application_grid_keyboard_navigation = false;
+                    self.application_grid_search_focused = true;
+                    self.request_application_grid_redraw();
+                }
             }
-            Keysym::Return => self.launch_grid_application(self.application_grid_selected),
+
+            Keysym::Return => {
+                self.application_grid_keyboard_navigation = true;
+                self.application_grid_search_focused = false;
+                self.application_grid_hovered = None;
+                self.request_application_grid_redraw();
+                self.launch_grid_application(self.application_grid_selected);
+            }
+
             Keysym::Left if count > 0 => {
-                self.application_grid_selected = self.application_grid_selected.saturating_sub(1);
+                self.application_grid_keyboard_navigation = true;
+                self.application_grid_search_focused = false;
+                self.application_grid_hovered = None;
+                self.application_grid_selected =
+                    self.application_grid_selected.saturating_sub(1);
                 self.request_application_grid_redraw();
             }
+
             Keysym::Right if count > 0 => {
+                self.application_grid_keyboard_navigation = true;
+                self.application_grid_search_focused = false;
+                self.application_grid_hovered = None;
                 self.application_grid_selected =
                     (self.application_grid_selected + 1).min(count - 1);
                 self.request_application_grid_redraw();
             }
+
             Keysym::Up if count > 0 => {
+                self.application_grid_keyboard_navigation = true;
+                self.application_grid_search_focused = false;
+                self.application_grid_hovered = None;
                 self.application_grid_selected =
                     self.application_grid_selected.saturating_sub(columns);
                 self.request_application_grid_redraw();
             }
+
             Keysym::Down if count > 0 => {
+                self.application_grid_keyboard_navigation = true;
+                self.application_grid_search_focused = false;
+                self.application_grid_hovered = None;
                 self.application_grid_selected =
                     (self.application_grid_selected + columns).min(count - 1);
                 self.request_application_grid_redraw();
             }
+
             _ => {
                 if let Some(text) = event.utf8.as_deref() {
-                    let printable: String = text.chars().filter(|ch| !ch.is_control()).collect();
+                    let printable: String =
+                        text.chars().filter(|ch| !ch.is_control()).collect();
+
                     if !printable.is_empty()
                         && self.application_grid_query.len() + printable.len() <= 96
                     {
                         self.application_grid_query.push_str(&printable);
                         self.application_grid_selected = 0;
+                        self.application_grid_hovered = None;
+                        self.application_grid_keyboard_navigation = false;
+                        self.application_grid_search_focused = true;
                         self.request_application_grid_redraw();
                     }
                 }
@@ -1683,6 +1756,9 @@ impl PointerHandler for VantaShell {
                 .is_some_and(|layer| &event.surface == layer.wl_surface());
 
             let pointer_event_name = match &event.kind {
+                PointerEventKind::Enter { .. } => Some("enter"),
+                PointerEventKind::Motion { .. } => Some("motion"),
+                PointerEventKind::Leave { .. } => Some("leave"),
                 PointerEventKind::Press {
                     button: BTN_LEFT, ..
                 } => Some("press"),
@@ -1699,8 +1775,14 @@ impl PointerHandler for VantaShell {
                     .is_some_and(|layer| &event.surface == layer.wl_surface());
 
                 eprintln!(
-                    "VANTA_POINTER_EVENT: kind={} dock={} grid={} position=({:.1},{:.1})",
-                    kind, is_dock_surface, is_grid_surface, event.position.0, event.position.1
+                    "VANTA_POINTER_EVENT: kind={} dock={} grid={} position=({:.1},{:.1}) grid_size={}x{}",
+                    kind,
+                    is_dock_surface,
+                    is_grid_surface,
+                    event.position.0,
+                    event.position.1,
+                    self.application_grid_width,
+                    self.application_grid_height
                 );
             }
 
@@ -1851,6 +1933,52 @@ impl PointerHandler for VantaShell {
                 self.last_brightness_slider_percent = None;
             }
 
+            // Application grid hover tracking.
+            let is_grid_surface = self
+                .application_grid_layer
+                .as_ref()
+                .is_some_and(|layer| &event.surface == layer.wl_surface());
+
+            if is_grid_surface {
+                let pointer_event = matches!(
+                    &event.kind,
+                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }
+                );
+                let next_hovered = match &event.kind {
+                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                        let applications = self.filtered_applications();
+                        render::app_grid::application_at(
+                            self.application_grid_width,
+                            self.application_grid_height,
+                            applications.len(),
+                            x,
+                            y,
+                        )
+                    }
+                    PointerEventKind::Leave { .. } => None,
+                    _ => self.application_grid_hovered,
+                };
+
+                let mode_changed = pointer_event && self.application_grid_keyboard_navigation;
+                if pointer_event {
+                    self.application_grid_keyboard_navigation = false;
+                }
+                if next_hovered != self.application_grid_hovered || mode_changed {
+                    eprintln!(
+                        "VANTA_APP_GRID_HOVER: position=({:.1},{:.1}) size={}x{} previous={:?} next={:?} keyboard={}",
+                        x,
+                        y,
+                        self.application_grid_width,
+                        self.application_grid_height,
+                        self.application_grid_hovered,
+                        next_hovered,
+                        self.application_grid_keyboard_navigation
+                    );
+                    self.application_grid_hovered = next_hovered;
+                    self.request_application_grid_redraw();
+                }
+            }
+
             let PointerEventKind::Release {
                 button: BTN_LEFT, ..
             } = event.kind
@@ -1873,6 +2001,27 @@ impl PointerHandler for VantaShell {
                     self.close_application_grid();
                 } else {
                     let applications = self.filtered_applications();
+                    let search_clicked =
+                        render::app_grid::panel_geometry(
+                            self.application_grid_width,
+                            self.application_grid_height,
+                            applications.len(),
+                        )
+                        .is_some_and(|panel| {
+                            x >= panel.search_x as f64
+                                && x < (panel.search_x + panel.search_width) as f64
+                                && y >= panel.search_y as f64
+                                && y < (panel.search_y + 44) as f64
+                        });
+
+                    if search_clicked {
+                        self.application_grid_search_focused = true;
+                        self.application_grid_keyboard_navigation = false;
+                        self.application_grid_hovered = None;
+                        self.request_application_grid_redraw();
+                        continue;
+                    }
+
                     if let Some(index) = render::app_grid::application_at(
                         self.application_grid_width,
                         self.application_grid_height,
@@ -1882,6 +2031,9 @@ impl PointerHandler for VantaShell {
                     ) {
                         if index < 16 {
                             self.application_grid_selected = index;
+                            self.application_grid_search_focused = false;
+                            self.application_grid_keyboard_navigation = false;
+                            self.application_grid_hovered = Some(index);
                             self.launch_grid_application(index);
                         }
                     }
