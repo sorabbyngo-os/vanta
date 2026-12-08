@@ -1519,7 +1519,11 @@ impl KeyboardHandler for VantaShell {
             .application_grid_layer
             .as_ref()
             .is_some_and(|layer| surface == layer.wl_surface());
-        eprintln!("VANTA_INPUT: keyboard focus entered shell surface");
+        eprintln!(
+            "VANTA_INPUT: keyboard enter; launcher_surface_match={}, layer_present={}",
+            self.application_grid_keyboard_focused,
+            self.application_grid_layer.is_some()
+        );
     }
 
     fn leave(
@@ -1548,7 +1552,16 @@ impl KeyboardHandler for VantaShell {
         _: u32,
         event: smithay_client_toolkit::seat::keyboard::KeyEvent,
     ) {
+        eprintln!(
+            "VANTA_INPUT: key event; keysym={:?}, utf8={:?}, launcher_focus={}, layer_present={}",
+            event.keysym,
+            event.utf8,
+            self.application_grid_keyboard_focused,
+            self.application_grid_layer.is_some()
+        );
+
         if !self.application_grid_keyboard_focused || self.application_grid_layer.is_none() {
+            eprintln!("VANTA_INPUT: key event ignored by launcher focus guard");
             return;
         }
 
