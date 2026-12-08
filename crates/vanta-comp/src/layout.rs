@@ -296,6 +296,7 @@ impl Vanta {
         }
 
         self.floating_windows.remove(&id);
+        self.adaptive_overflow_windows.remove(&id);
         self.snapped_windows.insert(id, target);
         self.layout_sizes.remove(&id);
 
@@ -349,6 +350,7 @@ impl Vanta {
             return Err(format!("Window {id} is not currently mapped"));
         }
 
+        self.adaptive_overflow_windows.remove(&id);
         self.clear_snap_state_for_window(id);
 
         if self.floating_windows.remove(&id) {
@@ -382,6 +384,7 @@ impl Vanta {
             return;
         };
 
+        self.adaptive_overflow_windows.remove(&id);
         self.clear_snap_state_for_window(id);
         self.unplaced_windows.remove(&id);
         self.floating_windows.insert(id);
@@ -395,6 +398,8 @@ impl Vanta {
         self.floating_windows
             .retain(|id| self.windows.contains_key(id));
         self.unplaced_windows
+            .retain(|id| self.windows.contains_key(id));
+        self.adaptive_overflow_windows
             .retain(|id| self.windows.contains_key(id));
         self.layout_sizes
             .retain(|id, _| self.windows.contains_key(id));
@@ -555,9 +560,8 @@ impl Vanta {
 
         let gap = 12;
         let min_size = MinSize::new(320, 240);
-        // Adaptive tiling has no window-count cap. Only require
-        // positive geometry; preferred tile sizes must not reject windows.
-        let adaptive_min_size = MinSize::new(1, 1);
+        // Adaptive tiles must remain usable; excess windows use the overflow path.
+        let adaptive_min_size = MinSize::new(320, 240);
 
         let focused_window = self.seat.get_keyboard().and_then(|keyboard| {
             let focused_surface = keyboard.current_focus()?;
@@ -637,13 +641,13 @@ impl Vanta {
 
             vanta_ipc::LayoutMode::Adaptive => {
                 // Keep a lone tiled window centered at a medium size.
-                // Adaptive splitting begins when additional windows arrive.
                 if tiled.len() == 1 {
                     let width = bounds.width.min((bounds.width * 3 / 4).max(320)).min(960);
                     let height = bounds.height.min((bounds.height * 3 / 4).max(240)).min(720);
                     let x = bounds.x + (bounds.width - width) / 2;
                     let y = bounds.y + (bounds.height - height) / 2;
 
+                    self.adaptive_overflow_windows.remove(&tiled[0].0);
                     vec![(tiled[0].0, Rect::new(x, y, width, height))]
                 } else {
                     let tiled_ids: HashSet<u64> = tiled.iter().map(|(id, _)| *id).collect();
@@ -663,48 +667,132 @@ impl Vanta {
                         .entry(self.active_workspace)
                         .or_default();
 
-                    // Add new windows to the persistent topology. Existing nodes
-                    // and split ratios are retained across ordinary relayouts.
+                    // Retry insertion for windows that previously could not enter
+                    // the persistent tree. Existing overflow nodes are hidden only
+                    // from this insertion projection, never removed from the tree.
                     for (id, _) in &tiled {
                         if !tree.contains(*id) {
+                            let mut insertion_excluded = excluded_ids.clone();
+                            insertion_excluded.extend(
+                                tiled
+                                    .iter()
+                                    .filter_map(|(other_id, _)| {
+                                        (*other_id != *id
+                                            && self.adaptive_overflow_windows.contains(other_id))
+                                        .then_some(*other_id)
+                                    }),
+                            );
+                            insertion_excluded.sort_unstable();
+                            insertion_excluded.dedup();
+
                             if let Err(error) = tree.insert_projected(
                                 *id,
                                 focused_window,
-                                &excluded_ids,
+                                &insertion_excluded,
                                 bounds,
                                 gap,
                                 adaptive_min_size,
                             ) {
+                                self.adaptive_overflow_windows.insert(*id);
                                 tracing::warn!(
                                     window_id = *id,
                                     ?error,
-                                    "Unable to insert window into adaptive layout"
+                                    "Unable to insert window into adaptive layout; using overflow"
                                 );
                             }
                         }
                     }
 
-                    // Project only currently tiled windows. Do not remove floating
-                    // or minimized windows from the persistent workspace tree.
+                    // Work on a clone so temporary overflow never changes the
+                    // user's persistent split topology or ratios.
                     let mut projection = tree.clone();
-                    for id in excluded_ids {
-                        projection.remove(id);
+                    for id in &excluded_ids {
+                        projection.remove(*id);
                     }
 
-                    match projection.layout(bounds, gap, adaptive_min_size) {
-                        Ok(items) => items
-                            .into_iter()
-                            .map(|item| (item.window_id, item.rect))
-                            .collect(),
-                        Err(error) => {
-                            tracing::warn!(
-                                workspace = self.active_workspace,
-                                ?error,
-                                "Unable to calculate adaptive workspace layout"
-                            );
-                            Vec::new()
+                    let mut layout_items = projection.layout(bounds, gap, adaptive_min_size).ok();
+
+                    if layout_items.is_none() {
+                        // Prefer keeping the focused window tiled. Previously
+                        // overflowed windows are retried first, followed by newer
+                        // non-focused windows when space is still insufficient.
+                        let mut candidates: Vec<u64> = tiled
+                            .iter()
+                            .map(|(id, _)| *id)
+                            .filter(|id| tree.contains(*id))
+                            .collect();
+
+                        candidates.sort_by(|a, b| {
+                            let a_overflow = self.adaptive_overflow_windows.contains(a);
+                            let b_overflow = self.adaptive_overflow_windows.contains(b);
+
+                            b_overflow
+                                .cmp(&a_overflow)
+                                .then_with(|| {
+                                    (focused_window == Some(*a))
+                                        .cmp(&(focused_window == Some(*b)))
+                                })
+                                .then_with(|| b.cmp(a))
+                        });
+
+                        for id in candidates {
+                            if projection.remove(id) {
+                                self.adaptive_overflow_windows.insert(id);
+                            }
+
+                            if let Ok(items) =
+                                projection.layout(bounds, gap, adaptive_min_size)
+                            {
+                                layout_items = Some(items);
+                                break;
+                            }
                         }
                     }
+
+                    let mut result = Vec::new();
+
+                    if let Some(items) = layout_items {
+                        for item in items {
+                            self.adaptive_overflow_windows.remove(&item.window_id);
+                            result.push((item.window_id, item.rect));
+                        }
+                    } else {
+                        tracing::warn!(
+                            workspace = self.active_workspace,
+                            "Unable to calculate adaptive layout, including overflow projection"
+                        );
+                    }
+
+                    // Windows absent from the tree after a failed insertion, and
+                    // nodes removed from this projection, remain visible as overlays.
+                    let mut overflow_ids: Vec<u64> = tiled
+                        .iter()
+                        .map(|(id, _)| *id)
+                        .filter(|id| self.adaptive_overflow_windows.contains(id))
+                        .collect();
+                    overflow_ids.sort_unstable();
+
+                    let overflow_width = bounds.width.min(720).max(1);
+                    let overflow_height = bounds.height.min(520).max(1);
+                    let max_x_offset = bounds.width.saturating_sub(overflow_width).max(0);
+                    let max_y_offset = bounds.height.saturating_sub(overflow_height).max(0);
+
+                    for (index, id) in overflow_ids.into_iter().enumerate() {
+                        let offset = (index as i32).saturating_mul(28);
+                        let x = bounds
+                            .x
+                            .saturating_add(offset.min(max_x_offset));
+                        let y = bounds
+                            .y
+                            .saturating_add(offset.min(max_y_offset));
+
+                        result.push((
+                            id,
+                            Rect::new(x, y, overflow_width, overflow_height),
+                        ));
+                    }
+
+                    result
                 }
             }
         };

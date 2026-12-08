@@ -351,6 +351,8 @@ pub struct Vanta {
     pub(crate) overview_plus_vertical_buffer: SolidColorBuffer,
     pub(crate) layout_mode: LayoutMode,
     pub(crate) floating_windows: HashSet<u64>,
+    /// Windows temporarily outside the Adaptive split tree when minimum tile size cannot be met.
+    pub(crate) adaptive_overflow_windows: HashSet<u64>,
     /// Windows awaiting explicit placement in Manual/Fractional mode.
     pub(crate) unplaced_windows: HashSet<u64>,
     pub(crate) snapped_windows: HashMap<u64, SnapTarget>,
@@ -459,6 +461,7 @@ impl Vanta {
         let overview_plus_vertical_buffer = SolidColorBuffer::new((0, 0), [0.58, 0.84, 0.96, 0.92]);
         let layout_mode = LayoutMode::Adaptive;
         let floating_windows = HashSet::new();
+        let adaptive_overflow_windows = HashSet::new();
         let unplaced_windows = HashSet::new();
         let snapped_windows = HashMap::new();
         let maximize_restore_rects = HashMap::new();
@@ -510,6 +513,7 @@ impl Vanta {
             overview_plus_vertical_buffer,
             layout_mode,
             floating_windows,
+            adaptive_overflow_windows,
             unplaced_windows,
             snapped_windows,
             maximize_restore_rects,
@@ -793,6 +797,7 @@ impl Vanta {
         let mut floating: Vec<(u64, Window)> = self
             .floating_windows
             .iter()
+            .chain(self.adaptive_overflow_windows.iter())
             .filter_map(|id| {
                 self.windows
                     .get(id)
@@ -1249,6 +1254,7 @@ impl Vanta {
             self.minimized_windows.remove(id);
             self.transitions.remove(id);
             self.floating_windows.remove(id);
+            self.adaptive_overflow_windows.remove(id);
             self.unplaced_windows.remove(id);
             self.snapped_windows.remove(id);
             self.maximize_restore_rects.remove(id);
@@ -1339,6 +1345,10 @@ impl Vanta {
                         .collect();
 
                     self.unplaced_windows.extend(pending_ids);
+                }
+
+                if mode != LayoutMode::Adaptive {
+                    self.adaptive_overflow_windows.clear();
                 }
 
                 // Automatic takes responsibility for inserting pending windows.

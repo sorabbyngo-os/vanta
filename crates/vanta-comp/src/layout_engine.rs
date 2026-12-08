@@ -1352,6 +1352,146 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_sequential_insertions_report_window_geometry() {
+        let adaptive_min = MinSize::new(1, 1);
+        let mut tree = SplitTree::new();
+
+        // The first multi-window relayout inserts all missing windows in ID
+        // order, with the newly focused window not yet present in the tree.
+        for window_id in 1..=2 {
+            tree.insert_projected(
+                window_id,
+                Some(2),
+                &[],
+                BOUNDS,
+                GAP,
+                adaptive_min,
+            )
+            .unwrap();
+        }
+
+        for window_count in 2..=24 {
+            if window_count > 2 {
+                let window_id = window_count as u64;
+                tree.insert_projected(
+                    window_id,
+                    Some(window_id),
+                    &[],
+                    BOUNDS,
+                    GAP,
+                    adaptive_min,
+                )
+                .unwrap();
+            }
+
+            let placements = tree.layout(BOUNDS, GAP, adaptive_min).unwrap();
+            assert_eq!(placements.len(), window_count);
+
+            for placement in &placements {
+                let rect = placement.rect;
+                assert!(rect.width > 0 && rect.height > 0);
+                assert!(rect.x >= BOUNDS.x && rect.y >= BOUNDS.y);
+                assert!(rect.x + rect.width <= BOUNDS.x + BOUNDS.width);
+                assert!(rect.y + rect.height <= BOUNDS.y + BOUNDS.height);
+            }
+
+            for (index, first) in placements.iter().enumerate() {
+                for second in placements.iter().skip(index + 1) {
+                    let separated =
+                        first.rect.x + first.rect.width <= second.rect.x
+                        || second.rect.x + second.rect.width <= first.rect.x
+                        || first.rect.y + first.rect.height <= second.rect.y
+                        || second.rect.y + second.rect.height <= first.rect.y;
+
+                    assert!(
+                        separated,
+                        "windows {} and {} overlap at count {}",
+                        first.window_id,
+                        second.window_id,
+                        window_count
+                    );
+                }
+            }
+
+            let geometry = placements
+                .iter()
+                .map(|placement| {
+                    let rect = placement.rect;
+                    format!(
+                        "{}=({}, {}) {}x{} ({:.2})",
+                        placement.window_id,
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                        rect.width as f64 / rect.height as f64
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            println!("count={window_count}: {geometry}");
+        }
+    }
+
+    #[test]
+    fn adaptive_normal_minimum_reports_capacity() {
+        let mut tree = SplitTree::new();
+
+        for window_id in 1..=2 {
+            tree.insert_projected(
+                window_id,
+                Some(2),
+                &[],
+                BOUNDS,
+                GAP,
+                MIN_SIZE,
+            )
+            .unwrap();
+        }
+
+        let mut accepted = 2;
+
+        for window_count in 3..=24 {
+            let window_id = window_count as u64;
+
+            match tree.insert_projected(
+                window_id,
+                Some(window_id),
+                &[],
+                BOUNDS,
+                GAP,
+                MIN_SIZE,
+            ) {
+                Ok(()) => accepted = window_count,
+                Err(error) => {
+                    println!(
+                        "first_rejected={window_count} error={error:?}"
+                    );
+                    break;
+                }
+            }
+        }
+
+        let placements = tree.layout(BOUNDS, GAP, MIN_SIZE).unwrap();
+        assert_eq!(placements.len(), accepted);
+
+        for placement in &placements {
+            let rect = placement.rect;
+            println!(
+                "window={} x={} y={} width={} height={}",
+                placement.window_id,
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height
+            );
+        }
+
+        println!("last_accepted={accepted}");
+    }
+
+    #[test]
     fn failed_insert_preserves_previous_tree() {
         let mut tree = SplitTree::new();
 
@@ -1478,6 +1618,42 @@ mod tests {
             placement.rect.width >= MIN_SIZE.width && placement.rect.height >= MIN_SIZE.height
         }));
     }
+    #[test]
+    fn adaptive_overflow_projection_preserves_tree_and_recovers_after_resize() {
+        let mut tree = SplitTree::new();
+
+        tree.insert(1, None, BOUNDS, GAP, MIN_SIZE).unwrap();
+        tree.insert(2, Some(1), BOUNDS, GAP, MIN_SIZE).unwrap();
+
+        let constrained = Rect::new(0, 0, 500, 300);
+        assert!(matches!(
+            tree.layout(constrained, GAP, MIN_SIZE),
+            Err(LayoutError::InsufficientSpace)
+        ));
+
+        let mut projection = tree.clone();
+        assert!(projection.remove(2));
+
+        let visible = projection.layout(constrained, GAP, MIN_SIZE).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].window_id, 1);
+        assert!(visible[0].rect.width >= MIN_SIZE.width);
+        assert!(visible[0].rect.height >= MIN_SIZE.height);
+
+        // Overflow is temporary: both windows remain in the persistent tree.
+        assert!(tree.contains(1));
+        assert!(tree.contains(2));
+
+        let recovered = tree.layout(BOUNDS, GAP, MIN_SIZE).unwrap();
+        assert_eq!(recovered.len(), 2);
+        assert!(recovered.iter().any(|placement| placement.window_id == 1));
+        assert!(recovered.iter().any(|placement| placement.window_id == 2));
+        assert!(recovered.iter().all(|placement| {
+            placement.rect.width >= MIN_SIZE.width
+                && placement.rect.height >= MIN_SIZE.height
+        }));
+    }
+
     #[test]
     fn projected_insertion_prefers_larger_leaf_over_small_focused_leaf() {
         let mut tree = SplitTree::new();
