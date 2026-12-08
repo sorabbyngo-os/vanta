@@ -1,194 +1,204 @@
+# Vanta
+
 <p align="center">
-  <img src="assets/vanta-logo.png" alt="Vanta" width="420">
+  <img src="assets/vanta-logo.png" alt="Vanta logo" width="360">
 </p>
 
 <h1 align="center">Vanta</h1>
 
 <p align="center">
-  <b>The spatial desktop of Sorabbyngo OS</b><br>
-  <i>Where intent meets the screen — and the direct path never dies.</i>
+  <strong>A Linux desktop, engineered from the compositor up.</strong>
+  <br>
+  A native Rust desktop environment focused on responsive window management,
+  coherent system controls, and a carefully crafted graphical experience.
 </p>
 
 <p align="center">
-  <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-orange">
+  <img alt="Development status: active prototype" src="https://img.shields.io/badge/status-active%20prototype-orange">
   <img alt="Language: Rust" src="https://img.shields.io/badge/language-Rust-b7410e">
-  <img alt="Display: Wayland" src="https://img.shields.io/badge/display-Wayland-4c7dff">
-  <img alt="Foundation: Smithay" src="https://img.shields.io/badge/foundation-Smithay-5b21b6">
+  <img alt="Display protocol: Wayland" src="https://img.shields.io/badge/display-Wayland-4c7dff">
+  <img alt="Compositor framework: Smithay" src="https://img.shields.io/badge/compositor-Smithay-5b21b6">
 </p>
 
 ---
 
-## Vision
+## What is Vanta?
 
-Most desktops are filing cabinets with windows.
+Vanta is an independent Linux desktop environment being built in Rust. It combines a native Wayland compositor with a coordinated desktop shell and system components.
 
-Vanta is the **presence** of the machine: a spatial Wayland environment where work lives in **spaces**, meaning lives in **objects**, and intelligence is invited — never required.
+Vanta is not a desktop theme, a collection of window-manager scripts, or a reconfiguration of an existing desktop. Its compositor, window-management behavior, shell components, and system integration are developed as parts of one desktop system.
 
-You should be able to:
+The project is guided by a straightforward idea: the desktop should feel like one responsive environment. Windows should be arranged deliberately, system controls should be easy to reach, and transitions should make changes understandable without getting in the user's way.
 
-- Point, type, and tile as on any serious Linux desktop  
-- Speak or write intent and watch the world rearrange through **AION**  
-- Continue a space across devices without thinking about IPs or SSH  
-- Run every normal Linux app while the native model stays objects and spaces  
+Vanta is under active development. The repository contains a working compositor and evolving shell components; it is not yet a production-ready desktop distribution.
 
-Inspiration is simple: an OS that feels continuous — closer to a companion environment than a launcher grid — while remaining a real, inspectable, Linux-compatible system.
+## Design principles
 
-> **ObjectSpace defines the world.  
-> AION decides and mediates.  
-> Vanta is how you see and touch it.  
-> Chameha is how you speak with it.**
+### A desktop with its own engineering foundation
+
+Vanta is written primarily in **Rust**. The compositor uses **Smithay**, a Rust framework for building Wayland compositors. This gives the project direct control over window surfaces, input, output handling, rendering, and desktop state while benefiting from Rust's ownership model and type system.
+
+Rust is a deliberate architectural choice for core desktop infrastructure: the compositor is long-running, handles complex state, and sits on the critical path between user input and displayed frames.
+
+### Window management that adapts
+
+A desktop should use available screen space effectively as the set of open windows changes.
+
+Vanta is developing an adaptive layout engine for arranging and resizing windows as applications open, close, and change focus. The goal is balanced, predictable layouts that reduce manual window management while preserving direct user control.
+
+The compositor already contains window-management foundations for workspaces, floating windows, movement, resizing, snapping, minimizing, and restoration. More advanced automatic rearrangement and layout behavior remain active development areas.
+
+### Motion with a purpose
+
+Window movement, resizing, minimizing, and restoration should feel connected rather than abrupt. Vanta has a compositor-side motion system for animated position, scale, and opacity transitions.
+
+Animation is treated as part of interaction design. It should communicate state changes, remain controlled, and never take priority over input responsiveness or rendering stability.
+
+### One coherent desktop
+
+The compositor and shell are developed together so that window behavior, the panel, dock, application access, quick settings, and system controls can share consistent interaction and visual rules.
+
+The visual direction uses restrained translucency, depth, rounded surfaces, readable typography, and subtle motion. Effects should support hierarchy and clarity rather than obscure content.
+
+### Performance is measurable
+
+Performance is an engineering requirement, not a claim based on implementation language. Development pays attention to startup, time to first frame, input responsiveness, frame pacing, rendering overhead, idle resource use, and application launch behavior.
+
+Changes should be evaluated with measurements on real hardware. Vanta does not claim performance advantages that have not been demonstrated.
+
+## Current capabilities
+
+The project is an evolving prototype. The following areas have working foundations in the repository:
+
+- **Wayland compositor:** a Smithay-based compositor with nested and native backend paths.
+- **Window management:** window tracking, focus, workspace state, floating behavior, movement, resizing, edge snapping, minimizing, and restoration.
+- **Layout engine:** tiling and window-placement logic, with continued work on adaptive rearrangement as windows are added or removed.
+- **Motion system:** compositor-managed transitions for window position, scale, and opacity.
+- **Desktop shell:** panel, dock, application access, quick settings, and related desktop controls.
+- **Application integration:** application discovery and launching through desktop application metadata and Linux services.
+- **System integration:** components for interacting with desktop services such as networking, Bluetooth, power, and storage.
+- **Settings:** an initial settings application and configuration infrastructure.
+- **Local IPC:** typed messages for communication between desktop components.
+
+These capabilities are under active development. Their presence in the repository does not imply that every feature is complete, polished, or ready for daily production use.
+
+## Architecture
+
+Vanta is organized as a Rust workspace of focused crates:
+
+| Crate | Responsibility |
+|---|---|
+| `vanta-comp` | Wayland compositor, window state, input handling, layout, and rendering |
+| `vanta-shell` | User-facing desktop shell, including panel, dock, and quick controls |
+| `vanta-ipc` | Shared types and local communication between Vanta components |
+| `vanta-system` | Linux system-service integration |
+| `vanta-apps` | Application discovery, metadata, and process launching |
+| `vanta-settings` | Desktop settings application and configuration interface |
+
+The workspace is defined in the root `Cargo.toml`. Components have distinct responsibilities and communicate through explicit interfaces rather than relying on one monolithic desktop process.
+
+### Graphics and platform foundation
+
+| Layer | Technology | Role |
+|---|---|---|
+| Implementation language | Rust | Core desktop and system components |
+| Display protocol | Wayland | Client/compositor communication |
+| Compositor framework | Smithay | Wayland compositor building blocks |
+| Native graphics | DRM and GBM | Linux device and buffer management |
+| Rendering | EGL / OpenGL ES | Compositor graphics |
+| Input | libinput | Keyboard, pointer, and other input devices |
+| Session access | libseat | Seat and device access |
+| Shell client integration | Smithay Client Toolkit, Wayland client | Desktop shell communication |
+| System services | D-Bus | Integration with Linux desktop services |
+
+The compositor supports a nested development backend as well as a native Linux graphics path. This allows development and testing inside an existing desktop session while work on native session integration continues.
+
+## Repository structure
+
+The main workspace is organized as follows:
+
+```text
+vanta/
+├── Cargo.toml
+├── Cargo.lock
+├── README.md
+├── assets/
+│   └── wallpapers/
+├── docs/
+├── crates/
+│   ├── vanta-comp/
+│   ├── vanta-shell/
+│   ├── vanta-ipc/
+│   ├── vanta-system/
+│   ├── vanta-apps/
+│   └── vanta-settings/
+└── ui/
+    └── theme.json
+```
+
+## Development
+
+Vanta is Linux software and is currently developed and tested on Fedora.
+
+### Requirements
+
+A development environment needs:
+
+- A supported Linux distribution.
+- Rust toolchain and Cargo.
+- A Wayland session for nested compositor development.
+- The system development packages required by Smithay and its enabled graphics, input, and session backends.
+- A working graphics stack for the selected backend.
+
+The exact native build dependencies depend on the distribution and the backend being built.
+
+### Build
+
+From the repository root:
+
+```bash
+cargo check --workspace
+cargo test --workspace
+```
+
+The compositor package can be checked independently:
+
+```bash
+cargo check -p vanta-comp
+```
+
+**Local Smithay dependency:** the current `vanta-comp` manifest references a sibling Smithay checkout at `../../../smithay`. A fresh clone must provide a compatible checkout at that path or update the dependency to the intended Smithay source before building the compositor.
+
+Backend selection and runtime configuration are still evolving. Running the compositor may require the development environment and session setup used by the project.
+
+## Development direction
+
+Current engineering priorities include:
+
+1. Improving automatic window placement and proportional rearrangement as windows open and close.
+2. Refining tiling, floating, resizing, snapping, and workspace behavior.
+3. Improving compositor rendering, animation stability, and frame pacing.
+4. Completing shell interactions across the panel, dock, application access, and quick settings.
+5. Strengthening application discovery, launching, and system-service integration.
+6. Expanding settings and configuration behavior.
+7. Improving native session integration, startup, and resource usage.
+8. Validating the desktop through repeatable functional and performance tests.
+
+The roadmap is iterative. Priorities may change as implementation and testing expose new requirements.
+
+## Project status
+
+Vanta is an active engineering project with a working compositor prototype and an evolving desktop shell. Core window-management and rendering infrastructure is implemented, while broader integration, adaptive layout behavior, polish, and production readiness remain in progress.
+
+The project does not currently provide a stable, general-purpose desktop release. Contributions, testing, and technical discussion should take the current development status into account.
+
+## License
+
+The project license has not yet been finalized. Until a license is published in this repository, all rights are reserved.
 
 ---
 
-## Interaction model
-
-```text
-Traditional:  User → Application → File → OS
-
-Sorabbyngo:   User → Intent or Direct action
-                ↓
-              Vanta (this project)
-                ├── direct: input → layout → pixels
-                └── intent: Chameha → AION → ObjectSpace → Vanta renders
-Path
-Behavior
-Direct
-Mouse, keyboard, touch, shortcuts. Always complete without AI.
-Intent
-Voice/text via Chameha → AION plans → mediated actions → Vanta updates.
-Rules that do not bend:
-The compositor never blocks on a model.
-AI has no private powers — same typed action API as the GUI.
-Everything destructive is visible and undoable where possible.
-Spatial features cost nothing when unused.
-Architecture
-┌─────────────────────────────────────────────┐
-│  Vanta                                      │
-│  ┌─────────────┐  ┌──────────────────────┐  │
-│  │ vanta-comp  │  │ vanta-shell          │  │
-│  │ Wayland     │  │ panel, launcher,     │  │
-│  │ compositor  │  │ notifications, lock  │  │
-│  └──────┬──────┘  └──────────┬───────────┘  │
-│         │     vanta-ipc      │              │
-│  ┌──────┴────────────────────┴───────────┐  │
-│  │ vanta-intent │ vanta-objects │ settings│  │
-│  │ (→ AION)     │ (→ ObjectSpace)         │  │
-│  └──────────────┴─────────────────────────┘  │
-│         Chameha lives here (voice / persona)  │
-└─────────────────────────────────────────────┘
-         │                    │
-         ▼                    ▼
-      AION                 ObjectSpace
-   (control plane)      (objects & spaces)
-Crate (planned)
-Responsibility
-vanta-comp
-Smithay-based compositor: surfaces, seats, outputs, tiling/floating, animation
-vanta-shell
-Panel, launcher, dock, overview, notifications, lock screen
-vanta-ipc
-Typed action API shared by GUI, shortcuts, and AION
-vanta-settings
-Live settings daemon + UI
-vanta-intent
-Bridge to AION; text first, voice via Chameha
-vanta-objects
-Project ObjectSpace into windows/scenes; wrap X11/Wayland apps as objects
-Chameha is not a separate desktop. It is the conversational face inside Vanta.
-AION is not embedded as a second compositor brain. It is the system control plane Vanta calls.
-Technical foundation
-Layer
-Choice
-Why
-Language
-Rust
-Safety, performance, Smithay ecosystem
-Compositor
-Smithay
-Serious Wayland server toolkit in Rust
-Protocol
-Wayland + XWayland
-Modern path + legacy apps
-Session
-systemd / logind (Fedora bootc base)
-Seats, multi-seat, idle
-IPC
-Typed messages over local transport
-One door for all actions
-AI
-Client only (AION)
-Compositor stays responsive
-Development target for early phases: nested Smithay session inside an existing Wayland (or X11) desktop — no custom kernel, no full OS image required.
-What you can build on a modest machine
-Vanta is the right place to work before the home lab:
-Work
-Needs full OS image?
-Needs heavy GPU compile?
-Repo layout, IPC types, docs
-No
-No
-Smithay “hello compositor” nested window
-No
-Low–medium (Rust)
-Tiling / floating logic, unit tests
-No
-Low
-Shell UI prototypes (egui/iced later)
-No
-Low
-bootc image, NVIDIA stack
-Yes
-Lab
-Phase focus on this PC: scaffolding + nested compositor + action API stubs.
-Roadmap
-[x] Identity, vision, repository
-[ ] Phase 0 — Workspace layout, vanta-ipc types, architecture docs
-[ ] Phase 1 — Smithay nested compositor skeleton (vanta-comp)
-[ ] Phase 2 — Tiling, floating, workspaces, basic animation
-[ ] Phase 3 — Shell: panel, launcher, notifications
-[ ] Phase 4 — Settings daemon + action API wired end-to-end
-[ ] Phase 5 — Intent path (text → AION stub → confirm/undo)
-[ ] Phase 6 — ObjectSpace bridge; apps as objects
-[ ] Phase 7 — Installable session on Sorabbyngo/Fedora bootc
-[ ] Phase 8 — Spatial / multi-device continuity (Byngonet)
-Repository layout
-vanta/
-├── README.md
-├── assets/
-├── docs/
-│   ├── ARCHITECTURE.md
-│   └── PRINCIPLES.md
-├── Cargo.toml                 # workspace
-└── crates/
-    ├── vanta-comp/
-    ├── vanta-shell/
-    ├── vanta-ipc/
-    ├── vanta-settings/
-    ├── vanta-intent/
-    └── vanta-objects/
-Developing
-Today (design + skeleton): Linux, Rust via rustup, Wayland session recommended for nested testing.
-# when crates exist
-cargo build -p vanta-comp
-cargo run -p vanta-comp    # nested compositor window
-Full session integration targets the Fedora bootc–based Sorabbyngo image (see fedora-base).
-Related
-Project
-Role
-aion
-AI runtime / control plane
-objectspace
-Objects and spaces
-chameha
-Voice and personality (in Vanta)
-byngonet
-Multi-device mesh
-sorabbyngo-os
-OS umbrella
-fedora-base
-Immutable base inheritance
-License
-To be decided. All rights reserved until a license is published.
-�
-Sorabbyngo
-The Rhythm of Digital Life 
+<p align="center">
+  <strong>Vanta</strong><br>
+  A different foundation for the Linux desktop.
+</p>
