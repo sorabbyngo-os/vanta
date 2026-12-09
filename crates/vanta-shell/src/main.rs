@@ -203,6 +203,8 @@ fn main() {
         quick_settings_redraw_pending: false,
         application_grid_layer: None,
         application_grid_pool: None,
+        application_grid_background_cache: None,
+        application_grid_card_background_cache: None,
         application_grid_width: INITIAL_WIDTH,
         application_grid_height: 720,
         application_grid_first_configure: true,
@@ -435,6 +437,8 @@ struct VantaShell {
 
     application_grid_layer: Option<LayerSurface>,
     application_grid_pool: Option<SlotPool>,
+    application_grid_background_cache: Option<render::app_grid::AppGridBackgroundCache>,
+    application_grid_card_background_cache: Option<render::app_grid::AppGridCardBackgroundCache>,
     application_grid_width: u32,
     application_grid_height: u32,
     application_grid_first_configure: bool,
@@ -1317,6 +1321,8 @@ impl VantaShell {
             frame.clear(0x00000000);
             render::app_grid::draw(
                 &mut frame,
+                &mut self.application_grid_background_cache,
+                &mut self.application_grid_card_background_cache,
                 &self.font_renderer,
                 width,
                 height,
@@ -1765,37 +1771,6 @@ impl PointerHandler for VantaShell {
                 .as_ref()
                 .is_some_and(|layer| &event.surface == layer.wl_surface());
 
-            let pointer_event_name = match &event.kind {
-                PointerEventKind::Enter { .. } => Some("enter"),
-                PointerEventKind::Motion { .. } => Some("motion"),
-                PointerEventKind::Leave { .. } => Some("leave"),
-                PointerEventKind::Press {
-                    button: BTN_LEFT, ..
-                } => Some("press"),
-                PointerEventKind::Release {
-                    button: BTN_LEFT, ..
-                } => Some("release"),
-                _ => None,
-            };
-
-            if let Some(kind) = pointer_event_name {
-                let is_grid_surface = self
-                    .application_grid_layer
-                    .as_ref()
-                    .is_some_and(|layer| &event.surface == layer.wl_surface());
-
-                eprintln!(
-                    "VANTA_POINTER_EVENT: kind={} dock={} grid={} position=({:.1},{:.1}) grid_size={}x{}",
-                    kind,
-                    is_dock_surface,
-                    is_grid_surface,
-                    event.position.0,
-                    event.position.1,
-                    self.application_grid_width,
-                    self.application_grid_height
-                );
-            }
-
             if is_dock_surface && matches!(&event.kind, PointerEventKind::Enter { .. }) {
                 if let Err(error) = self.ipc_client.request(Action::ListMinimizedWindows) {
                     eprintln!("vanta-shell: minimized-window refresh failed: {error}");
@@ -1956,11 +1931,16 @@ impl PointerHandler for VantaShell {
                 );
                 let next_hovered = match &event.kind {
                     PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                        let applications = self.filtered_applications();
+                        let application_count = if self.application_grid_query.trim().is_empty() {
+                            self.applications.len()
+                        } else {
+                            self.filtered_applications().len()
+                        };
+
                         render::app_grid::application_at(
                             self.application_grid_width,
                             self.application_grid_height,
-                            applications.len(),
+                            application_count,
                             x,
                             y,
                         )
@@ -1974,16 +1954,6 @@ impl PointerHandler for VantaShell {
                     self.application_grid_keyboard_navigation = false;
                 }
                 if next_hovered != self.application_grid_hovered || mode_changed {
-                    eprintln!(
-                        "VANTA_APP_GRID_HOVER: position=({:.1},{:.1}) size={}x{} previous={:?} next={:?} keyboard={}",
-                        x,
-                        y,
-                        self.application_grid_width,
-                        self.application_grid_height,
-                        self.application_grid_hovered,
-                        next_hovered,
-                        self.application_grid_keyboard_navigation
-                    );
                     self.application_grid_hovered = next_hovered;
                     self.request_application_grid_redraw();
                 }

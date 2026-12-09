@@ -17,8 +17,147 @@ const MAX_VISIBLE: usize = 16;
 const GAP: u32 = 12;
 const CARD_HEIGHT: u32 = 104;
 
+/// Cached rasterization of the app-grid's static glass panel.
+/// The cache is independent of the dynamic header, cards, and footer.
+pub struct AppGridBackgroundCache {
+    surface_width: u32,
+    surface_height: u32,
+    panel_width: u32,
+    panel_height: u32,
+    pixels: Vec<u8>,
+}
+
+impl AppGridBackgroundCache {
+    pub fn new(surface_width: u32, surface_height: u32) -> Self {
+        let panel_width = surface_width.saturating_sub(48).min(820);
+        let panel_height = surface_height.saturating_sub(48).min(650);
+        let pixel_len = (panel_width as usize)
+            .saturating_mul(panel_height as usize)
+            .saturating_mul(4);
+
+        let mut pixels = vec![0; pixel_len];
+
+        {
+            let mut canvas = Canvas::new(&mut pixels, panel_width, panel_height);
+            canvas.clear(0x00000000);
+
+            // Keep the original layer order, dimensions, radii, and colors.
+            canvas.rounded_rect_f(
+                0.0,
+                0.0,
+                panel_width as f32,
+                panel_height as f32,
+                26.0,
+                PANEL_BG,
+            );
+            canvas.rounded_rect_f(
+                1.0,
+                1.0,
+                panel_width.saturating_sub(2) as f32,
+                panel_height.saturating_sub(2) as f32,
+                25.0,
+                PANEL_BORDER,
+            );
+            canvas.rounded_rect_f(
+                2.0,
+                2.0,
+                panel_width.saturating_sub(4) as f32,
+                panel_height.saturating_sub(4) as f32,
+                24.0,
+                PANEL_BG,
+            );
+        }
+
+        Self {
+            surface_width,
+            surface_height,
+            panel_width,
+            panel_height,
+            pixels,
+        }
+    }
+
+    pub fn refresh_if_needed(&mut self, surface_width: u32, surface_height: u32) {
+        if self.surface_width != surface_width || self.surface_height != surface_height {
+            *self = Self::new(surface_width, surface_height);
+        }
+    }
+
+    fn copy_to(&self, canvas: &mut Canvas<'_>, x: u32, y: u32) {
+        canvas.copy_pixels(&self.pixels, self.panel_width, self.panel_height, x, y);
+    }
+}
+
+/// Reusable rasterized backgrounds for normal and selected app cards.
+pub struct AppGridCardBackgroundCache {
+    card_width: u32,
+    row_height: u32,
+    normal_pixels: Vec<u8>,
+    selected_pixels: Vec<u8>,
+}
+
+impl AppGridCardBackgroundCache {
+    pub fn new(card_width: u32, row_height: u32) -> Self {
+        let pixel_len = (card_width as usize)
+            .saturating_mul(row_height as usize)
+            .saturating_mul(4);
+
+        let mut normal_pixels = vec![0; pixel_len];
+        {
+            let mut canvas = Canvas::new(&mut normal_pixels, card_width, row_height);
+            canvas.clear(0);
+            canvas.rounded_rect_f(
+                0.0,
+                0.0,
+                card_width as f32,
+                row_height as f32,
+                15.0,
+                CARD_BG,
+            );
+        }
+
+        let mut selected_pixels = vec![0; pixel_len];
+        {
+            let mut canvas = Canvas::new(&mut selected_pixels, card_width, row_height);
+            canvas.clear(0);
+            canvas.rounded_rect_f(
+                0.0,
+                0.0,
+                card_width as f32,
+                row_height as f32,
+                15.0,
+                CARD_SELECTED,
+            );
+        }
+
+        Self {
+            card_width,
+            row_height,
+            normal_pixels,
+            selected_pixels,
+        }
+    }
+
+    pub fn refresh_if_needed(&mut self, card_width: u32, row_height: u32) {
+        if self.card_width != card_width || self.row_height != row_height {
+            *self = Self::new(card_width, row_height);
+        }
+    }
+
+    fn blit_to(&self, canvas: &mut Canvas<'_>, x: u32, y: u32, selected: bool) {
+        let pixels = if selected {
+            &self.selected_pixels
+        } else {
+            &self.normal_pixels
+        };
+        canvas.blit_premultiplied(pixels, self.card_width, self.row_height, x, y);
+    }
+}
+
 pub fn draw(
     canvas: &mut Canvas<'_>,
+    background_cache: &mut Option<AppGridBackgroundCache>,
+    card_background_cache: &mut Option<AppGridCardBackgroundCache>,
     font: &FontRenderer,
     width: u32,
     height: u32,
@@ -31,6 +170,8 @@ pub fn draw(
     query: &str,
     search_focused: bool,
 ) {
+    let profile = std::env::var_os("VANTA_APP_GRID_PROFILE").is_some();
+    let total_started = std::time::Instant::now();
     if width < 420 || height < 360 {
         return;
     }
@@ -40,24 +181,14 @@ pub fn draw(
     let panel_x = (width - panel_width) / 2;
     let panel_y = (height - panel_height) / 2;
 
-    // Translucent glass panel and subtle edge.
-    canvas.rounded_rect(panel_x, panel_y, panel_width, panel_height, 26, PANEL_BG);
-    canvas.rounded_rect(
-        panel_x + 1,
-        panel_y + 1,
-        panel_width.saturating_sub(2),
-        panel_height.saturating_sub(2),
-        25,
-        PANEL_BORDER,
-    );
-    canvas.rounded_rect(
-        panel_x + 2,
-        panel_y + 2,
-        panel_width.saturating_sub(4),
-        panel_height.saturating_sub(4),
-        24,
-        PANEL_BG,
-    );
+    // Reuse the static glass panel rasterization across redraws.
+    let panel_started = std::time::Instant::now();
+    let cache = background_cache.get_or_insert_with(|| AppGridBackgroundCache::new(width, height));
+    cache.refresh_if_needed(width, height);
+    cache.copy_to(canvas, panel_x, panel_y);
+
+    let panel_ms = panel_started.elapsed().as_secs_f64() * 1000.0;
+    let header_started = std::time::Instant::now();
 
     font.draw_text(
         canvas,
@@ -81,12 +212,12 @@ pub fn draw(
     let search_y = panel_y + 82;
     let search_width = panel_width - 48;
 
-    canvas.rounded_rect(
-        search_x,
-        search_y,
-        search_width,
-        44,
-        13,
+    canvas.rounded_rect_f(
+        search_x as f32,
+        search_y as f32,
+        search_width as f32,
+        44.0,
+        13.0,
         if search_focused {
             0xCC52698A
         } else {
@@ -94,7 +225,14 @@ pub fn draw(
         },
     );
 
-    canvas.rounded_rect(search_x + 12, search_y + 12, 18, 18, 9, ACCENT);
+    canvas.rounded_rect_f(
+        (search_x + 12) as f32,
+        (search_y + 12) as f32,
+        18.0,
+        18.0,
+        9.0,
+        ACCENT,
+    );
 
     font.draw_text(
         canvas,
@@ -111,8 +249,11 @@ pub fn draw(
 
     if search_focused {
         let caret_x = (search_x + 42) as f32 + font.text_width(query, 14.0) + 2.0;
-        canvas.rounded_rect(caret_x as u32, search_y + 13, 2, 18, 1, ACCENT);
+        canvas.rounded_rect_f(caret_x, (search_y + 13) as f32, 2.0, 18.0, 1.0, ACCENT);
     }
+
+    let header_ms = header_started.elapsed().as_secs_f64() * 1000.0;
+    let cards_started = std::time::Instant::now();
 
     let grid_x = panel_x + 24;
     let grid_y = search_y + 62;
@@ -127,6 +268,16 @@ pub fn draw(
         available_height.saturating_sub(GAP * rows.saturating_sub(1) as u32) / rows.max(1) as u32,
     );
 
+    let card_cache = card_background_cache
+        .get_or_insert_with(|| AppGridCardBackgroundCache::new(card_width, row_height));
+    card_cache.refresh_if_needed(card_width, row_height);
+
+    let mut lookup_ms = 0.0_f64;
+    let mut card_bg_ms = 0.0_f64;
+    let mut decoration_ms = 0.0_f64;
+    let mut icon_ms = 0.0_f64;
+    let mut text_ms = 0.0_f64;
+
     for (index, application) in applications.iter().take(visible_count).enumerate() {
         let column = index % COLUMNS;
         let row = index / COLUMNS;
@@ -135,29 +286,38 @@ pub fn draw(
         let y = grid_y + row as u32 * (row_height + GAP);
         let selected_card = hovered == Some(index)
             || (keyboard_navigation && hovered.is_none() && index == selected);
+        let lookup_started = std::time::Instant::now();
         let is_running = running_ids.iter().any(|id| id == &application.id);
         let is_pinned = pinned_ids.iter().any(|id| id == &application.id);
+        lookup_ms += lookup_started.elapsed().as_secs_f64() * 1000.0;
 
-        canvas.rounded_rect(
-            x,
-            y,
-            card_width,
-            row_height,
-            15,
-            if selected_card {
-                CARD_SELECTED
-            } else {
-                CARD_BG
-            },
-        );
+        let card_bg_started = std::time::Instant::now();
+        card_cache.blit_to(canvas, x, y, selected_card);
+        card_bg_ms += card_bg_started.elapsed().as_secs_f64() * 1000.0;
 
+        let decoration_started = std::time::Instant::now();
         if is_running {
-            canvas.rounded_rect(x + card_width - 18, y + 9, 9, 9, 5, 0xFF72E0A0);
-            canvas.rounded_rect(x + card_width - 20, y + 7, 13, 13, 7, 0x4472E0A0);
+            canvas.rounded_rect_f(
+                (x + card_width - 18) as f32,
+                (y + 9) as f32,
+                9.0,
+                9.0,
+                5.0,
+                0xFF72E0A0,
+            );
+            canvas.rounded_rect_f(
+                (x + card_width - 20) as f32,
+                (y + 7) as f32,
+                13.0,
+                13.0,
+                7.0,
+                0x4472E0A0,
+            );
         }
 
         if is_pinned {
-            canvas.rounded_rect(x + 8, y + 8, 30, 17, 7, PIN_BG);
+            canvas.rounded_rect_f((x + 8) as f32, (y + 8) as f32, 30.0, 17.0, 7.0, PIN_BG);
+            let text_started = std::time::Instant::now();
             font.draw_text(
                 canvas,
                 (x + 12) as f32,
@@ -166,15 +326,22 @@ pub fn draw(
                 PIN_TEXT,
                 9.0,
             );
+            text_ms += text_started.elapsed().as_secs_f64() * 1000.0;
         }
+
+        decoration_ms += decoration_started.elapsed().as_secs_f64() * 1000.0;
 
         let icon_size = 38.min(row_height.saturating_sub(32));
         let icon_x = x + (card_width.saturating_sub(icon_size)) / 2;
         let icon_y = y + 12;
 
+        let icon_started = std::time::Instant::now();
         if let Some(icon) = super::icon_cache::get_icon(application.icon.as_deref()) {
             canvas.blit_premultiplied(icon.pixels.as_ref(), icon.size, icon.size, icon_x, icon_y);
+            icon_ms += icon_started.elapsed().as_secs_f64() * 1000.0;
         } else {
+            icon_ms += icon_started.elapsed().as_secs_f64() * 1000.0;
+            let decoration_started = std::time::Instant::now();
             let initial = application
                 .name
                 .chars()
@@ -183,12 +350,12 @@ pub fn draw(
                 .to_uppercase()
                 .to_string();
 
-            canvas.rounded_rect(
-                icon_x,
-                icon_y,
-                icon_size,
-                icon_size,
-                11,
+            canvas.rounded_rect_f(
+                icon_x as f32,
+                icon_y as f32,
+                icon_size as f32,
+                icon_size as f32,
+                11.0,
                 if selected_card {
                     0xCC243A60
                 } else {
@@ -196,6 +363,8 @@ pub fn draw(
                 },
             );
 
+            decoration_ms += decoration_started.elapsed().as_secs_f64() * 1000.0;
+            let text_started = std::time::Instant::now();
             let initial_width = font.text_width(&initial, 21.0);
             font.draw_text(
                 canvas,
@@ -205,8 +374,10 @@ pub fn draw(
                 TEXT,
                 21.0,
             );
+            text_ms += text_started.elapsed().as_secs_f64() * 1000.0;
         }
 
+        let text_started = std::time::Instant::now();
         let name = truncate(&application.name, 20);
         let name_width = font.text_width(&name, 12.0);
         let name_x = x as f32 + (card_width as f32 - name_width) / 2.0;
@@ -219,7 +390,11 @@ pub fn draw(
             TEXT,
             12.0,
         );
+        text_ms += text_started.elapsed().as_secs_f64() * 1000.0;
     }
+
+    let cards_ms = cards_started.elapsed().as_secs_f64() * 1000.0;
+    let footer_started = std::time::Instant::now();
 
     if applications.is_empty() {
         font.draw_text(
@@ -240,6 +415,16 @@ pub fn draw(
         MUTED,
         11.0,
     );
+    if profile {
+        eprintln!(
+            "VANTA_APP_GRID_CARDS lookup={lookup_ms:.2}ms background={card_bg_ms:.2}ms decoration={decoration_ms:.2}ms icons={icon_ms:.2}ms text={text_ms:.2}ms",
+        );
+        eprintln!(
+            "VANTA_APP_GRID_DETAIL panel={panel_ms:.2}ms header={header_ms:.2}ms cards={cards_ms:.2}ms footer={:.2}ms total={:.2}ms",
+            footer_started.elapsed().as_secs_f64() * 1000.0,
+            total_started.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
 }
 
 fn truncate(value: &str, max_chars: usize) -> String {

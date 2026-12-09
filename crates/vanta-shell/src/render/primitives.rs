@@ -40,6 +40,57 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Copies premultiplied BGRA pixels without alpha compositing.
+    /// Intended for cached pixels copied into a freshly cleared canvas.
+    pub fn copy_pixels(
+        &mut self,
+        source: &[u8],
+        source_width: u32,
+        source_height: u32,
+        x: u32,
+        y: u32,
+    ) {
+        if source_width == 0 || source_height == 0 || x >= self.width || y >= self.height {
+            return;
+        }
+
+        let Some(source_stride) = (source_width as usize).checked_mul(4) else {
+            return;
+        };
+        let Some(source_len) = source_stride.checked_mul(source_height as usize) else {
+            return;
+        };
+
+        if source.len() < source_len {
+            return;
+        }
+
+        let copy_width = source_width.min(self.width - x) as usize;
+        let copy_height = source_height.min(self.height - y) as usize;
+        let Some(copy_bytes) = copy_width.checked_mul(4) else {
+            return;
+        };
+        let destination_stride = (self.width as usize).saturating_mul(4);
+
+        for row in 0..copy_height {
+            let source_start = row * source_stride;
+            let destination_start = (y as usize + row) * destination_stride + x as usize * 4;
+
+            let source_end = source_start + copy_bytes;
+            let destination_end = destination_start + copy_bytes;
+
+            let Some(source_row) = source.get(source_start..source_end) else {
+                return;
+            };
+            let Some(destination_row) = self.pixels.get_mut(destination_start..destination_end)
+            else {
+                return;
+            };
+
+            destination_row.copy_from_slice(source_row);
+        }
+    }
+
     pub fn fill_rect(&mut self, x: u32, y: u32, width: u32, height: u32, color: u32) {
         let right = x.saturating_add(width).min(self.width);
         let bottom = y.saturating_add(height).min(self.height);
@@ -301,28 +352,40 @@ impl<'a> Canvas<'a> {
             let pixel_bottom = pixel_top + 1.0;
 
             let inside_vertical_bounds = pixel_top >= y && pixel_bottom <= bottom;
+            let inside_vertical_center = pixel_top >= inner_top && pixel_bottom <= inner_bottom;
 
-            let inside_horizontal_center = pixel_top >= inner_top && pixel_bottom <= inner_bottom;
+            // Find the fully covered horizontal span for this row.
+            // Central rows are full-width; corner rows are full-width only
+            // between the rounded corners.
+            let (span_start, span_end) = if inside_vertical_bounds {
+                let (left, right) = if inside_vertical_center {
+                    (x, right)
+                } else {
+                    (inner_left, inner_right)
+                };
 
-            for px in start_x..end_x {
+                (
+                    left.ceil().max(start_x as f32) as u32,
+                    right.floor().min(end_x as f32) as u32,
+                )
+            } else {
+                (start_x, start_x)
+            };
+
+            if span_start < span_end {
+                self.blend_span(py, span_start, span_end, color);
+            }
+
+            let (left_edge_end, right_edge_start) = if span_start < span_end {
+                (span_start, span_end)
+            } else {
+                (end_x, end_x)
+            };
+
+            for px in (start_x..left_edge_end).chain(right_edge_start..end_x) {
                 let pixel_left = px as f32;
                 let pixel_right = pixel_left + 1.0;
 
-                let inside_horizontal_bounds = pixel_left >= x && pixel_right <= right;
-
-                let inside_vertical_center = pixel_left >= inner_left && pixel_right <= inner_right;
-
-                // A complete pixel inside either central strip is guaranteed
-                // to be covered. Skip all 16 supersampling operations.
-                if inside_vertical_bounds
-                    && inside_horizontal_bounds
-                    && (inside_horizontal_center || inside_vertical_center)
-                {
-                    self.blend_pixel(px, py, color);
-                    continue;
-                }
-
-                // Preserve the original 4x4 antialiasing for boundary pixels.
                 let mut covered = 0_u32;
 
                 for offset_y in SAMPLE_OFFSETS {
@@ -429,6 +492,37 @@ impl<'a> Canvas<'a> {
 
     pub fn horizontal_line(&mut self, x: u32, y: u32, width: u32, color: u32) {
         self.fill_rect(x, y, width, 1, color);
+    }
+
+    fn blend_span(&mut self, y: u32, start_x: u32, end_x: u32, color: u32) {
+        if y >= self.height || start_x >= end_x || end_x > self.width {
+            return;
+        }
+
+        let alpha = (color >> 24) & 0xFF;
+        if alpha == 0 {
+            return;
+        }
+
+        let inverse = 255 - alpha;
+        let red = (color >> 16) & 0xFF;
+        let green = (color >> 8) & 0xFF;
+        let blue = color & 0xFF;
+
+        let source_blue = (blue * alpha + 127) / 255;
+        let source_green = (green * alpha + 127) / 255;
+        let source_red = (red * alpha + 127) / 255;
+
+        let row_offset = y as usize * self.width as usize;
+        let start = (row_offset + start_x as usize) * 4;
+        let end = (row_offset + end_x as usize) * 4;
+
+        for pixel in self.pixels[start..end].chunks_exact_mut(4) {
+            pixel[0] = (source_blue + (pixel[0] as u32 * inverse + 127) / 255).min(255) as u8;
+            pixel[1] = (source_green + (pixel[1] as u32 * inverse + 127) / 255).min(255) as u8;
+            pixel[2] = (source_red + (pixel[2] as u32 * inverse + 127) / 255).min(255) as u8;
+            pixel[3] = (alpha + (pixel[3] as u32 * inverse + 127) / 255).min(255) as u8;
+        }
     }
 
     fn blend_pixel(&mut self, x: u32, y: u32, color: u32) {
