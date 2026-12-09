@@ -776,20 +776,23 @@ impl Vanta {
                     let overflow_height = bounds.height.min(520).max(1);
                     let max_x_offset = bounds.width.saturating_sub(overflow_width).max(0);
                     let max_y_offset = bounds.height.saturating_sub(overflow_height).max(0);
+                    let right_x = bounds.x.saturating_add(max_x_offset);
+                    let bottom_y = bounds.y.saturating_add(max_y_offset);
+                    let positions = [
+                        (bounds.x, bounds.y),
+                        (right_x, bounds.y),
+                        (bounds.x, bottom_y),
+                        (right_x, bottom_y),
+                    ];
 
                     for (index, id) in overflow_ids.into_iter().enumerate() {
-                        let offset = (index as i32).saturating_mul(28);
-                        let x = bounds
-                            .x
-                            .saturating_add(offset.min(max_x_offset));
-                        let y = bounds
-                            .y
-                            .saturating_add(offset.min(max_y_offset));
+                        let (base_x, base_y) = positions[index % positions.len()];
+                        let stack = (index / positions.len()) as i32;
+                        let offset = stack.saturating_mul(28);
+                        let x = base_x.saturating_add(offset).min(right_x);
+                        let y = base_y.saturating_add(offset).min(bottom_y);
 
-                        result.push((
-                            id,
-                            Rect::new(x, y, overflow_width, overflow_height),
-                        ));
+                        result.push((id, Rect::new(x, y, overflow_width, overflow_height)));
                     }
 
                     result
