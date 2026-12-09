@@ -2161,7 +2161,16 @@ dependencies = [
 name = "vanta-controls"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
+]
+
+[[package]]
+name = "vanta-controls-service"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "vanta-controls",
 ]
 
 [[package]]

@@ -1,0 +1,191 @@
+use std::io;
+
+use vanta_controls::{
+    audio::AudioController,
+    controls::{ControlCommand, ControlState},
+    protocol::{ControlErrorCode, ControlRequest, ControlResponse, ControlSnapshot},
+};
+
+pub struct ControlBackend {
+    state: ControlState,
+    audio: AudioController,
+}
+
+impl ControlBackend {
+    pub fn new() -> Self {
+        let mut backend = Self {
+            state: ControlState::read(),
+            audio: AudioController::new(),
+        };
+
+        if let Err(error) = backend.refresh_audio_state() {
+            eprintln!("controls: initial audio refresh failed: {error}");
+        }
+
+        backend
+    }
+
+    pub fn dispatch(&mut self, request: ControlRequest) -> ControlResponse {
+        match request {
+            ControlRequest::Hello => ControlResponse::HelloAccepted,
+
+            ControlRequest::GetState => self.state_response(),
+
+            ControlRequest::Subscribe { .. } | ControlRequest::Unsubscribe => {
+                ControlResponse::CommandAccepted
+            }
+
+            ControlRequest::RefreshConnectivity => {
+                self.state.refresh_connectivity();
+                self.state_response()
+            }
+
+            ControlRequest::SetWifiEnabled { enabled } => {
+                self.perform_control(ControlCommand::SetWifiEnabled(enabled))
+            }
+
+            ControlRequest::SetBluetoothEnabled { enabled } => {
+                self.perform_control(ControlCommand::SetBluetoothEnabled(enabled))
+            }
+
+            ControlRequest::SetBrightnessPercent { percent } => {
+                self.perform_control(ControlCommand::SetBrightnessPercent(percent))
+            }
+
+            ControlRequest::SetKeyboardBacklight { level } => {
+                let Some(backlight) = self.state.keyboard_backlight.as_ref() else {
+                    return Self::operation_error("No keyboard backlight device is available");
+                };
+
+                if level > backlight.maximum {
+                    return Self::operation_error(&format!(
+                        "Keyboard backlight level must be between 0 and {}",
+                        backlight.maximum
+                    ));
+                }
+
+                self.perform_control(ControlCommand::SetKeyboardBacklight(level))
+            }
+
+            ControlRequest::SetMasterVolumePercent { percent } => {
+                let result = self.audio.set_master_percent(percent);
+                self.finish_audio_mutation(result)
+            }
+
+            ControlRequest::SetOutputVolumePercent { percent } => {
+                let result = self.audio.set_output_percent(percent);
+                self.finish_audio_mutation(result)
+            }
+
+            ControlRequest::SetOutputMuted { muted } => {
+                let result = self.audio.set_output_muted(muted);
+                self.finish_audio_mutation(result)
+            }
+        }
+    }
+
+    fn perform_control(&mut self, command: ControlCommand) -> ControlResponse {
+        let result = self.state.perform(command);
+        let audio_result = self.refresh_audio_state();
+
+        match result {
+            Err(error) => Self::operation_error(&error),
+            Ok(()) => match audio_result {
+                Ok(()) => self.state_response(),
+                Err(error) => Self::operation_error(&error),
+            },
+        }
+    }
+
+    fn finish_audio_mutation(&mut self, result: Result<(), String>) -> ControlResponse {
+        let refresh_result = self.refresh_audio_state();
+
+        match result {
+            Err(error) => Self::operation_error(&error),
+            Ok(()) => match refresh_result {
+                Ok(()) => self.state_response(),
+                Err(error) => Self::operation_error(&error),
+            },
+        }
+    }
+
+    fn refresh_audio_state(&mut self) -> Result<(), String> {
+        let streams_result = self.audio.refresh_streams();
+        let output = self.audio.read_output()?;
+
+        self.state.system_volume_percent = self.audio.master_percent();
+        self.state.volume = self.audio.master_percent() as f32 / 100.0;
+        self.state.audio_stream_count = self.audio.stream_count();
+
+        if let Some(output) = output {
+            self.state.output_volume_percent = output.volume_percent;
+            self.state.output_description = output.description;
+            self.state.output_is_bluetooth = output.is_bluetooth;
+            self.state.output_muted = output.muted;
+            self.state.audio_muted = output.muted;
+        } else {
+            self.state.output_volume_percent = 0;
+            self.state.output_description.clear();
+            self.state.output_is_bluetooth = false;
+            self.state.output_muted = false;
+            self.state.audio_muted = false;
+        }
+
+        streams_result
+    }
+
+    fn state_response(&self) -> ControlResponse {
+        match self.audio.snapshot() {
+            Ok(audio) => ControlResponse::State {
+                snapshot: ControlSnapshot::from_state(&self.state, audio),
+            },
+            Err(error) => Self::operation_error(&error),
+        }
+    }
+
+    fn operation_error(message: &str) -> ControlResponse {
+        ControlResponse::Error {
+            code: ControlErrorCode::OperationFailed,
+            message: message.to_owned(),
+        }
+    }
+}
+
+pub fn run() -> io::Result<()> {
+    let _backend = ControlBackend::new();
+
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "controls service socket server is not implemented yet",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_accepts_hello() {
+        let mut backend = ControlBackend::new();
+        assert_eq!(
+            backend.dispatch(ControlRequest::Hello),
+            ControlResponse::HelloAccepted
+        );
+    }
+
+    #[test]
+    fn backend_rejects_unavailable_keyboard_backlight() {
+        let mut backend = ControlBackend::new();
+        backend.state.keyboard_backlight = None;
+
+        let response = backend.dispatch(ControlRequest::SetKeyboardBacklight { level: 1 });
+
+        assert!(matches!(
+            response,
+            ControlResponse::Error {
+                code: ControlErrorCode::OperationFailed,
+                ..
+            }
+        ));
+    }
+}
