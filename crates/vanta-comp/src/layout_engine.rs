@@ -1308,17 +1308,8 @@ mod tests {
         let mut tree = SplitTree::new();
 
         for window_id in 1..=24 {
-            tree.insert_projected(
-                window_id,
-                None,
-                &[],
-                bounds,
-                GAP,
-                adaptive_min,
-            )
-            .unwrap_or_else(|error| {
-                panic!("failed to insert window {window_id}: {error:?}")
-            });
+            tree.insert_projected(window_id, None, &[], bounds, GAP, adaptive_min)
+                .unwrap_or_else(|error| panic!("failed to insert window {window_id}: {error:?}"));
         }
 
         let placements = tree.layout(bounds, GAP, adaptive_min).unwrap();
@@ -1335,8 +1326,7 @@ mod tests {
 
         for (index, first) in placements.iter().enumerate() {
             for second in placements.iter().skip(index + 1) {
-                let separated =
-                    first.rect.x + first.rect.width <= second.rect.x
+                let separated = first.rect.x + first.rect.width <= second.rect.x
                     || second.rect.x + second.rect.width <= first.rect.x
                     || first.rect.y + first.rect.height <= second.rect.y
                     || second.rect.y + second.rect.height <= first.rect.y;
@@ -1344,8 +1334,7 @@ mod tests {
                 assert!(
                     separated,
                     "windows {} and {} overlap",
-                    first.window_id,
-                    second.window_id
+                    first.window_id, second.window_id
                 );
             }
         }
@@ -1359,29 +1348,15 @@ mod tests {
         // The first multi-window relayout inserts all missing windows in ID
         // order, with the newly focused window not yet present in the tree.
         for window_id in 1..=2 {
-            tree.insert_projected(
-                window_id,
-                Some(2),
-                &[],
-                BOUNDS,
-                GAP,
-                adaptive_min,
-            )
-            .unwrap();
+            tree.insert_projected(window_id, Some(2), &[], BOUNDS, GAP, adaptive_min)
+                .unwrap();
         }
 
         for window_count in 2..=24 {
             if window_count > 2 {
                 let window_id = window_count as u64;
-                tree.insert_projected(
-                    window_id,
-                    Some(window_id),
-                    &[],
-                    BOUNDS,
-                    GAP,
-                    adaptive_min,
-                )
-                .unwrap();
+                tree.insert_projected(window_id, Some(window_id), &[], BOUNDS, GAP, adaptive_min)
+                    .unwrap();
             }
 
             let placements = tree.layout(BOUNDS, GAP, adaptive_min).unwrap();
@@ -1397,8 +1372,7 @@ mod tests {
 
             for (index, first) in placements.iter().enumerate() {
                 for second in placements.iter().skip(index + 1) {
-                    let separated =
-                        first.rect.x + first.rect.width <= second.rect.x
+                    let separated = first.rect.x + first.rect.width <= second.rect.x
                         || second.rect.x + second.rect.width <= first.rect.x
                         || first.rect.y + first.rect.height <= second.rect.y
                         || second.rect.y + second.rect.height <= first.rect.y;
@@ -1406,9 +1380,7 @@ mod tests {
                     assert!(
                         separated,
                         "windows {} and {} overlap at count {}",
-                        first.window_id,
-                        second.window_id,
-                        window_count
+                        first.window_id, second.window_id, window_count
                     );
                 }
             }
@@ -1439,15 +1411,8 @@ mod tests {
         let mut tree = SplitTree::new();
 
         for window_id in 1..=2 {
-            tree.insert_projected(
-                window_id,
-                Some(2),
-                &[],
-                BOUNDS,
-                GAP,
-                MIN_SIZE,
-            )
-            .unwrap();
+            tree.insert_projected(window_id, Some(2), &[], BOUNDS, GAP, MIN_SIZE)
+                .unwrap();
         }
 
         let mut accepted = 2;
@@ -1455,19 +1420,10 @@ mod tests {
         for window_count in 3..=24 {
             let window_id = window_count as u64;
 
-            match tree.insert_projected(
-                window_id,
-                Some(window_id),
-                &[],
-                BOUNDS,
-                GAP,
-                MIN_SIZE,
-            ) {
+            match tree.insert_projected(window_id, Some(window_id), &[], BOUNDS, GAP, MIN_SIZE) {
                 Ok(()) => accepted = window_count,
                 Err(error) => {
-                    println!(
-                        "first_rejected={window_count} error={error:?}"
-                    );
+                    println!("first_rejected={window_count} error={error:?}");
                     break;
                 }
             }
@@ -1480,11 +1436,7 @@ mod tests {
             let rect = placement.rect;
             println!(
                 "window={} x={} y={} width={} height={}",
-                placement.window_id,
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height
+                placement.window_id, rect.x, rect.y, rect.width, rect.height
             );
         }
 
@@ -1649,8 +1601,7 @@ mod tests {
         assert!(recovered.iter().any(|placement| placement.window_id == 1));
         assert!(recovered.iter().any(|placement| placement.window_id == 2));
         assert!(recovered.iter().all(|placement| {
-            placement.rect.width >= MIN_SIZE.width
-                && placement.rect.height >= MIN_SIZE.height
+            placement.rect.width >= MIN_SIZE.width && placement.rect.height >= MIN_SIZE.height
         }));
     }
 

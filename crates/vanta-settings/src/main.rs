@@ -24,12 +24,12 @@ use smithay_client_toolkit::{
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
+use vanta_ipc::{Action, ActionResult, LayoutMode, RequestStatus};
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
     Connection, QueueHandle,
 };
-use vanta_ipc::{Action, ActionResult, LayoutMode, RequestStatus};
 
 const INITIAL_WIDTH: u32 = 1100;
 const INITIAL_HEIGHT: u32 = 760;
@@ -77,14 +77,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     WaylandSource::new(conn.clone(), event_queue).insert(event_loop.handle())?;
 
     let (ipc_sender, ipc_receiver) = channel::channel();
-    event_loop.handle().insert_source(ipc_receiver, |event, _, settings| {
-        match event {
+    event_loop
+        .handle()
+        .insert_source(ipc_receiver, |event, _, settings| match event {
             channel::Event::Msg(event) => settings.handle_ipc_event(event),
             channel::Event::Closed => {
                 settings.layout_status = "Compositor IPC connection closed".into();
             }
-        }
-    })?;
+        })?;
     let ipc_client = ipc::IpcClient::new(ipc_sender)?;
 
     let compositor = CompositorState::bind(&globals, &qh)?;
@@ -399,11 +399,12 @@ impl Settings {
             Ok(response) => match (response.status, response.result) {
                 (RequestStatus::Completed, Some(ActionResult::LayoutMode { mode })) => {
                     self.layout_mode = mode;
-                    self.layout_status =
-                        format!("Active layout: {}", layout_mode_label(mode));
+                    self.layout_status = format!("Active layout: {}", layout_mode_label(mode));
                 }
-                (RequestStatus::Rejected | RequestStatus::Failed,
-                 Some(ActionResult::Err { message })) => {
+                (
+                    RequestStatus::Rejected | RequestStatus::Failed,
+                    Some(ActionResult::Err { message }),
+                ) => {
                     self.layout_status = message;
                 }
                 (RequestStatus::Completed, Some(ActionResult::Err { message })) => {

@@ -1,12 +1,12 @@
 use crate::{grabs::resize_grab, state::ClientState, Vanta};
 use smithay::{
-    utils::IsAlive,
     backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
     desktop::layer_map_for_output,
     reexports::wayland_server::{
         protocol::{wl_buffer, wl_surface::WlSurface},
         Client,
     },
+    utils::IsAlive,
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -33,8 +33,7 @@ impl CompositorHandler for Vanta {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
 
-        let known_layer_surfaces: Vec<_> =
-            self.shell_state().layer_surfaces().collect();
+        let known_layer_surfaces: Vec<_> = self.shell_state().layer_surfaces().collect();
 
         if !known_layer_surfaces.is_empty() {
             let alive_count = known_layer_surfaces
@@ -129,8 +128,7 @@ impl CompositorHandler for Vanta {
 
                 if current.as_ref() != Some(&target) {
                     if let Some(keyboard) = self.seat.get_keyboard() {
-                        let mapped_windows: Vec<_> =
-                            self.space.elements().cloned().collect();
+                        let mapped_windows: Vec<_> = self.space.elements().cloned().collect();
 
                         for window in mapped_windows {
                             window.set_activated(false);

@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, BufReader},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{mpsc, Arc, Mutex, OnceLock},
     thread,
 };
 

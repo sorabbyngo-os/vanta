@@ -9,11 +9,12 @@ use std::{
     process::Command,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const PULSE_NORM: f64 = 65_536.0;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputDevice {
     pub name: String,
     pub description: String,
@@ -22,7 +23,7 @@ pub struct OutputDevice {
     pub muted: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSnapshot {
     pub master_percent: u32,
     pub output: Option<OutputDevice>,

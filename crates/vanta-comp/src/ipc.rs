@@ -2,10 +2,10 @@ use std::{
     fs,
     io::{self, BufRead, Read, Write},
     os::{
-        unix::fs::PermissionsExt,
+        unix::fs::{FileTypeExt, PermissionsExt},
         unix::net::{UnixListener, UnixStream},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -135,6 +135,51 @@ impl Drop for IpcServer {
     }
 }
 
+fn bind_ipc_socket(socket_path: &Path) -> io::Result<UnixListener> {
+    match fs::symlink_metadata(socket_path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_socket() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "IPC path exists but is not a Unix socket: {}",
+                        socket_path.display()
+                    ),
+                ));
+            }
+
+            match UnixStream::connect(socket_path) {
+                Ok(_stream) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!(
+                            "Another Vanta IPC server is active at {}",
+                            socket_path.display()
+                        ),
+                    ));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                    ) =>
+                {
+                    match fs::remove_file(socket_path) {
+                        Ok(()) => {}
+                        Err(remove_error) if remove_error.kind() == io::ErrorKind::NotFound => {}
+                        Err(remove_error) => return Err(remove_error),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    UnixListener::bind(socket_path)
+}
+
 /// Start the local IPC service and register its request channel with Calloop.
 pub fn start(
     event_loop: &mut EventLoop<Vanta>,
@@ -151,7 +196,7 @@ pub fn start(
         })?;
 
     let socket_path = runtime_dir.join("vanta-ipc.sock");
-    let listener = UnixListener::bind(&socket_path)?;
+    let listener = bind_ipc_socket(&socket_path)?;
 
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;

@@ -1,7 +1,6 @@
-use std::io;
-
 use vanta_controls::{
     audio::AudioController,
+    audio::AudioSnapshot,
     controls::{ControlCommand, ControlState},
     protocol::{ControlErrorCode, ControlRequest, ControlResponse, ControlSnapshot},
 };
@@ -9,13 +8,22 @@ use vanta_controls::{
 pub struct ControlBackend {
     state: ControlState,
     audio: AudioController,
+    audio_snapshot: AudioSnapshot,
 }
 
 impl ControlBackend {
     pub fn new() -> Self {
+        let audio = AudioController::new();
+        let audio_snapshot = AudioSnapshot {
+            master_percent: audio.master_percent(),
+            output: None,
+            active_streams: audio.stream_count(),
+        };
+
         let mut backend = Self {
             state: ControlState::read(),
-            audio: AudioController::new(),
+            audio,
+            audio_snapshot,
         };
 
         if let Err(error) = backend.refresh_audio_state() {
@@ -23,6 +31,27 @@ impl ControlBackend {
         }
 
         backend
+    }
+
+    pub fn refresh(&mut self) -> Result<Option<ControlSnapshot>, String> {
+        let previous = self.current_snapshot();
+
+        self.state.refresh();
+        let audio_result = self.refresh_audio_state();
+        let current = self.current_snapshot();
+
+        if current != previous {
+            if let Err(error) = audio_result {
+                eprintln!("controls: audio refresh failed after state change: {error}");
+            }
+            return Ok(Some(current));
+        }
+
+        audio_result.map(|()| None)
+    }
+
+    fn current_snapshot(&self) -> ControlSnapshot {
+        ControlSnapshot::from_state(&self.state, self.audio_snapshot.clone())
     }
 
     pub fn dispatch(&mut self, request: ControlRequest) -> ControlResponse {
@@ -86,40 +115,56 @@ impl ControlBackend {
 
     fn perform_control(&mut self, command: ControlCommand) -> ControlResponse {
         let result = self.state.perform(command);
-        let audio_result = self.refresh_audio_state();
+        let refresh_result = self.refresh_audio_state();
 
         match result {
             Err(error) => Self::operation_error(&error),
-            Ok(()) => match audio_result {
-                Ok(()) => self.state_response(),
-                Err(error) => Self::operation_error(&error),
-            },
+            Ok(()) => {
+                if let Err(error) = refresh_result {
+                    eprintln!("controls: post-command audio refresh failed: {error}");
+                }
+                self.state_response()
+            }
         }
     }
 
     fn finish_audio_mutation(&mut self, result: Result<(), String>) -> ControlResponse {
         let refresh_result = self.refresh_audio_state();
 
-        match result {
+        match audio_mutation_status(&result, &refresh_result) {
             Err(error) => Self::operation_error(&error),
-            Ok(()) => match refresh_result {
-                Ok(()) => self.state_response(),
-                Err(error) => Self::operation_error(&error),
-            },
+            Ok(true) => self.state_response(),
+            Ok(false) => {
+                if let Err(error) = refresh_result {
+                    eprintln!("controls: post-mutation audio refresh failed: {error}");
+                }
+                ControlResponse::CommandAccepted
+            }
         }
     }
 
     fn refresh_audio_state(&mut self) -> Result<(), String> {
-        let streams_result = self.audio.refresh_streams();
-        let output = self.audio.read_output()?;
+        let mut errors = Vec::new();
 
-        self.state.system_volume_percent = self.audio.master_percent();
-        self.state.volume = self.audio.master_percent() as f32 / 100.0;
-        self.state.audio_stream_count = self.audio.stream_count();
+        if let Err(error) = self.audio.refresh_streams() {
+            errors.push(format!("stream refresh: {error}"));
+        }
 
-        if let Some(output) = output {
+        match self.audio.read_output() {
+            Ok(output) => self.audio_snapshot.output = output,
+            Err(error) => errors.push(format!("output refresh: {error}")),
+        }
+
+        self.audio_snapshot.master_percent = self.audio.master_percent();
+        self.audio_snapshot.active_streams = self.audio.stream_count();
+
+        self.state.system_volume_percent = self.audio_snapshot.master_percent;
+        self.state.volume = self.audio_snapshot.master_percent as f32 / 100.0;
+        self.state.audio_stream_count = self.audio_snapshot.active_streams;
+
+        if let Some(output) = &self.audio_snapshot.output {
             self.state.output_volume_percent = output.volume_percent;
-            self.state.output_description = output.description;
+            self.state.output_description = output.description.clone();
             self.state.output_is_bluetooth = output.is_bluetooth;
             self.state.output_muted = output.muted;
             self.state.audio_muted = output.muted;
@@ -131,15 +176,16 @@ impl ControlBackend {
             self.state.audio_muted = false;
         }
 
-        streams_result
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     fn state_response(&self) -> ControlResponse {
-        match self.audio.snapshot() {
-            Ok(audio) => ControlResponse::State {
-                snapshot: ControlSnapshot::from_state(&self.state, audio),
-            },
-            Err(error) => Self::operation_error(&error),
+        ControlResponse::State {
+            snapshot: self.current_snapshot(),
         }
     }
 
@@ -151,18 +197,46 @@ impl ControlBackend {
     }
 }
 
-pub fn run() -> io::Result<()> {
-    let _backend = ControlBackend::new();
-
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "controls service socket server is not implemented yet",
-    ))
+fn audio_mutation_status(
+    mutation_result: &Result<(), String>,
+    refresh_result: &Result<(), String>,
+) -> Result<bool, String> {
+    match mutation_result {
+        Err(error) => Err(error.clone()),
+        Ok(()) => Ok(refresh_result.is_ok()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_audio_mutation_remains_an_error() {
+        let result = Err("mutation failed".to_owned());
+        let refresh = Ok(());
+
+        assert_eq!(
+            audio_mutation_status(&result, &refresh),
+            Err("mutation failed".to_owned())
+        );
+    }
+
+    #[test]
+    fn successful_audio_mutation_with_successful_refresh_returns_state_status() {
+        let result = Ok(());
+        let refresh = Ok(());
+
+        assert_eq!(audio_mutation_status(&result, &refresh), Ok(true));
+    }
+
+    #[test]
+    fn successful_audio_mutation_with_failed_refresh_is_acknowledged() {
+        let result = Ok(());
+        let refresh = Err("audio read failed".to_owned());
+
+        assert_eq!(audio_mutation_status(&result, &refresh), Ok(false));
+    }
 
     #[test]
     fn backend_accepts_hello() {

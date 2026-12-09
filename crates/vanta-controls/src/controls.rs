@@ -1,12 +1,14 @@
 //! Shared system controls state and hardware operations.
 
+use serde::{Deserialize, Serialize};
+
 use std::{
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WifiNetwork {
     pub ssid: String,
     pub signal: u8,
@@ -14,13 +16,13 @@ pub struct WifiNetwork {
     pub connected: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BluetoothDevice {
     pub address: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyboardBacklightState {
     pub device: String,
     pub current: u32,
@@ -46,11 +48,10 @@ pub struct ControlState {
     pub bluetooth_devices: Vec<BluetoothDevice>,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlCommand {
-    ToggleWifi,
-    ToggleBluetooth,
+    SetWifiEnabled(bool),
+    SetBluetoothEnabled(bool),
     SetBrightnessPercent(u32),
     SetKeyboardBacklight(u32),
 }
@@ -122,45 +123,30 @@ impl ControlState {
         changed
     }
 
-
-    pub fn perform(&mut self, command: ControlCommand) {
+    pub fn perform(&mut self, command: ControlCommand) -> Result<(), String> {
         let result = match command {
-            ControlCommand::ToggleWifi => {
-                let target = if self.wifi_enabled { "off" } else { "on" };
-                self.wifi_enabled = !self.wifi_enabled;
-                if !self.wifi_enabled {
-                    self.wifi_connected = false;
-                }
+            ControlCommand::SetWifiEnabled(enabled) => {
+                let target = if enabled { "on" } else { "off" };
                 run_command("nmcli", &["radio", "wifi", target])
             }
-            ControlCommand::ToggleBluetooth => {
-                let target = if self.bluetooth_powered { "off" } else { "on" };
-                self.bluetooth_powered = !self.bluetooth_powered;
+            ControlCommand::SetBluetoothEnabled(enabled) => {
+                let target = if enabled { "on" } else { "off" };
                 run_command("bluetoothctl", &["power", target])
             }
             ControlCommand::SetBrightnessPercent(percent) => {
-                self.brightness_percent = Some(percent.min(100));
-                set_brightness_percent(percent)
+                set_brightness_percent(percent.min(100))
             }
             ControlCommand::SetKeyboardBacklight(level) => {
-                let device = self.keyboard_backlight.as_ref().map(|item| item.device.clone());
-                if let Some(backlight) = self.keyboard_backlight.as_mut() {
-                    backlight.current = level.min(backlight.maximum);
-                }
+                let device = self
+                    .keyboard_backlight
+                    .as_ref()
+                    .map(|item| item.device.clone());
                 set_keyboard_backlight_level(device.as_deref(), level)
             }
         };
 
-        if let Err(error) = result {
-            eprintln!("vanta-controls: control action failed: {error}");
-            self.refresh();
-        } else if matches!(
-            command,
-            ControlCommand::SetBrightnessPercent(_)
-                | ControlCommand::SetKeyboardBacklight(_)
-        ) {
-            self.refresh();
-        }
+        self.refresh();
+        result
     }
 }
 

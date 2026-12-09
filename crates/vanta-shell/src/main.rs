@@ -14,7 +14,7 @@ use std::{
 };
 
 use smithay_client_toolkit::reexports::{
-    calloop::{EventLoop, channel},
+    calloop::{channel, EventLoop},
     calloop_wayland_source::WaylandSource,
 };
 use smithay_client_toolkit::{
@@ -24,18 +24,18 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
-        Capability, SeatHandler, SeatState,
         keyboard::KeyboardHandler,
-        pointer::{BTN_LEFT, PointerEvent, PointerEventKind, PointerHandler},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT},
+        Capability, SeatHandler, SeatState,
     },
     shell::{
-        WaylandSurface,
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
         },
+        WaylandSurface,
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{slot::SlotPool, Shm, ShmHandler},
 };
 use vanta_apps::Application;
 use vanta_ipc::{
@@ -43,9 +43,9 @@ use vanta_ipc::{
     OverviewWindowInfo,
 };
 use wayland_client::{
-    Connection, QueueHandle,
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    Connection, QueueHandle,
 };
 
 const BAR_H: u32 = render::theme::PANEL_HEIGHT;
@@ -1625,8 +1625,7 @@ impl KeyboardHandler for VantaShell {
                 self.application_grid_keyboard_navigation = true;
                 self.application_grid_search_focused = false;
                 self.application_grid_hovered = None;
-                self.application_grid_selected =
-                    self.application_grid_selected.saturating_sub(1);
+                self.application_grid_selected = self.application_grid_selected.saturating_sub(1);
                 self.request_application_grid_redraw();
             }
 
@@ -1659,8 +1658,7 @@ impl KeyboardHandler for VantaShell {
 
             _ => {
                 if let Some(text) = event.utf8.as_deref() {
-                    let printable: String =
-                        text.chars().filter(|ch| !ch.is_control()).collect();
+                    let printable: String = text.chars().filter(|ch| !ch.is_control()).collect();
 
                     if !printable.is_empty()
                         && self.application_grid_query.len() + printable.len() <= 96
@@ -2013,18 +2011,17 @@ impl PointerHandler for VantaShell {
                     self.close_application_grid();
                 } else {
                     let applications = self.filtered_applications();
-                    let search_clicked =
-                        render::app_grid::panel_geometry(
-                            self.application_grid_width,
-                            self.application_grid_height,
-                            applications.len(),
-                        )
-                        .is_some_and(|panel| {
-                            x >= panel.search_x as f64
-                                && x < (panel.search_x + panel.search_width) as f64
-                                && y >= panel.search_y as f64
-                                && y < (panel.search_y + 44) as f64
-                        });
+                    let search_clicked = render::app_grid::panel_geometry(
+                        self.application_grid_width,
+                        self.application_grid_height,
+                        applications.len(),
+                    )
+                    .is_some_and(|panel| {
+                        x >= panel.search_x as f64
+                            && x < (panel.search_x + panel.search_width) as f64
+                            && y >= panel.search_y as f64
+                            && y < (panel.search_y + 44) as f64
+                    });
 
                     if search_clicked {
                         self.application_grid_search_focused = true;

@@ -15,12 +15,74 @@ mod scene;
 mod state;
 mod winit;
 
-use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+use calloop::{
+    signals::{Signal, Signals},
+    EventLoop,
+};
+use smithay::reexports::wayland_server::Display;
 pub use state::Vanta;
+use std::os::unix::process::CommandExt;
 use std::sync::Arc;
 use vanta_app_platform::{instance::InstanceManager, ApplicationCatalog};
 
+/// Block shutdown signals before creating any worker threads or child processes.
+/// Newly created threads inherit this mask.
+fn block_shutdown_signals() -> std::io::Result<()> {
+    unsafe {
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+
+        if libc::sigemptyset(&mut signals) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::sigaddset(&mut signals, libc::SIGINT) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::sigaddset(&mut signals, libc::SIGTERM) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let result = libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
+
+        if result != 0 {
+            return Err(std::io::Error::from_raw_os_error(result));
+        }
+    }
+
+    Ok(())
+}
+
+/// Give a supervised child its own process group and restore normal
+/// SIGINT/SIGTERM delivery before its executable starts.
+fn configure_child_command(command: &mut std::process::Command) {
+    command.process_group(0);
+
+    unsafe {
+        command.pre_exec(|| {
+            let mut signals: libc::sigset_t = std::mem::zeroed();
+
+            if libc::sigemptyset(&mut signals) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::sigaddset(&mut signals, libc::SIGINT) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::sigaddset(&mut signals, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+
+            let result = libc::pthread_sigmask(libc::SIG_UNBLOCK, &signals, std::ptr::null_mut());
+
+            if result != 0 {
+                return Err(std::io::Error::from_raw_os_error(result));
+            }
+
+            Ok(())
+        });
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    block_shutdown_signals()?;
     init_logging();
 
     let backend = backend::BackendKind::from_env_and_args()
@@ -69,23 +131,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         backend::BackendKind::Native => {
             let session = crate::native::init_native(&mut event_loop, &mut state)?;
 
-            // Connect the shell to Vanta's Wayland socket in native mode too.
-            // Start it once; it can receive output configuration after hotplug.
-            unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
-            spawn_shell();
-            spawn_spatial(&state.socket_name);
-
             Some(session)
         }
     };
 
-    // Winit is a nested development backend. Native mode will launch the shell
-    // only after its DRM output has been initialized.
-    if matches!(backend, backend::BackendKind::Winit) {
-        unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
-        spawn_shell();
-        spawn_spatial(&state.socket_name);
-    }
+    // Start session processes after the Wayland backend is ready.
+    unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+
+    let mut children = ChildProcesses {
+        controls: Some(spawn_controls_service()?),
+        shell: None,
+        spatial: None,
+    };
+
+    children.shell = spawn_shell();
+    children.spatial = spawn_spatial(&state.socket_name);
+
+    // Install signal handling after spawning children so they retain their
+    // normal signal behavior.
+    let _signal_source = event_loop.handle().insert_source(
+        Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?,
+        |event, _, state| {
+            tracing::info!(signal = ?event.signal(), "Vanta shutdown signal received");
+            state.loop_signal.stop();
+        },
+    )?;
 
     let backend_setup_ms = backend_started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(backend_setup_ms, "Vanta backend and shell setup completed");
@@ -94,10 +164,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Vanta is running
     }) {
         eprintln!("[VANTA-EVENT-LOOP-ERROR] {error:?}");
+        drop(children);
+        drop(_ipc_server);
         return Err(error.into());
     }
 
     eprintln!("[VANTA-SHUTDOWN] event_loop.run returned normally");
+    drop(children);
+    drop(_ipc_server);
+    eprintln!("[VANTA-SHUTDOWN] IPC server stopped");
     Ok(())
 }
 
@@ -109,14 +184,131 @@ fn init_logging() {
     }
 }
 
-fn spawn_shell() {
+struct ChildProcesses {
+    controls: Option<std::process::Child>,
+    shell: Option<std::process::Child>,
+    spatial: Option<std::process::Child>,
+}
+
+impl Drop for ChildProcesses {
+    fn drop(&mut self) {
+        stop_child(&mut self.shell, "vanta-shell");
+        stop_child(&mut self.spatial, "Vanta Spatial");
+        stop_child(&mut self.controls, "vanta-controls-service");
+    }
+}
+
+fn stop_child(child: &mut Option<std::process::Child>, name: &str) {
+    let Some(mut child) = child.take() else {
+        return;
+    };
+
+    let process_group = child.id() as libc::pid_t;
+
+    // Signal the complete child process group, not only its leader.
+    let result = unsafe { libc::kill(-process_group, libc::SIGTERM) };
+
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            eprintln!("vanta-comp: failed to send SIGTERM to {name}: {error}");
+        }
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut leader_reaped = false;
+
+    loop {
+        if !leader_reaped {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    eprintln!("vanta-comp: {name} leader stopped ({status})");
+                    leader_reaped = true;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("vanta-comp: failed waiting for {name}: {error}");
+                    break;
+                }
+            }
+        }
+
+        // The leader may exit before its descendants. Wait for the group too.
+        let group_exists = unsafe {
+            if libc::kill(-process_group, 0) == 0 {
+                true
+            } else {
+                std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+            }
+        };
+
+        if leader_reaped && !group_exists {
+            return;
+        }
+
+        if std::time::Instant::now() >= deadline {
+            eprintln!("vanta-comp: {name} process group did not stop within 2s; forcing exit");
+            break;
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    unsafe {
+        if libc::kill(-process_group, libc::SIGKILL) != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                eprintln!("vanta-comp: failed to force-stop {name} process group: {error}");
+            }
+        }
+    }
+
+    if !leader_reaped {
+        if let Err(error) = child.wait() {
+            eprintln!("vanta-comp: failed to reap {name}: {error}");
+        }
+    }
+}
+
+fn spawn_controls_service() -> std::io::Result<std::process::Child> {
+    let service_path = std::env::current_exe()?
+        .parent()
+        .map(|dir| dir.join("vanta-controls-service"))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "cannot determine controls service executable path",
+            )
+        })?;
+
+    if !service_path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "controls service executable not found at {}; build with cargo build -p vanta-controls-service",
+                service_path.display()
+            ),
+        ));
+    }
+
+    let mut command = std::process::Command::new(&service_path);
+    configure_child_command(&mut command);
+    let child = command.spawn()?;
+    eprintln!(
+        "vanta-comp: started vanta-controls-service (pid {})",
+        child.id()
+    );
+    Ok(child)
+}
+
+fn spawn_shell() -> Option<std::process::Child> {
     let shell_path = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(|dir| dir.join("vanta-shell")));
 
     let Some(shell_path) = shell_path else {
         eprintln!("vanta-comp: cannot determine the shell executable path");
-        return;
+        return None;
     };
 
     if !shell_path.is_file() {
@@ -124,27 +316,32 @@ fn spawn_shell() {
             "vanta-comp: shell executable not found at {}; build with cargo build -p vanta-shell",
             shell_path.display()
         );
-        return;
+        return None;
     }
 
-    match std::process::Command::new(&shell_path).spawn() {
+    let mut command = std::process::Command::new(&shell_path);
+    configure_child_command(&mut command);
+
+    match command.spawn() {
         Ok(child) => {
             eprintln!("vanta-comp: started vanta-shell (pid {})", child.id());
+            Some(child)
         }
         Err(error) => {
             eprintln!("vanta-comp: failed to start vanta-shell: {error}");
+            None
         }
     }
 }
 
-fn spawn_spatial(wayland_display: &std::ffi::OsStr) {
+fn spawn_spatial(wayland_display: &std::ffi::OsStr) -> Option<std::process::Child> {
     if std::env::var("VANTA_SPATIAL").as_deref() != Ok("1") {
-        return;
+        return None;
     }
 
     let Some(project) = std::env::var_os("VANTA_SPATIAL_PROJECT") else {
         eprintln!("vanta-comp: VANTA_SPATIAL_PROJECT is required when spatial mode is enabled");
-        return;
+        return None;
     };
 
     let project_path = std::path::PathBuf::from(project);
@@ -153,13 +350,14 @@ fn spawn_spatial(wayland_display: &std::ffi::OsStr) {
             "vanta-comp: Godot project not found at {}",
             project_path.display()
         );
-        return;
+        return None;
     }
 
     let godot_bin =
         std::env::var_os("VANTA_GODOT_BIN").unwrap_or_else(|| std::ffi::OsString::from("godot"));
 
-    match std::process::Command::new(&godot_bin)
+    let mut command = std::process::Command::new(&godot_bin);
+    command
         .arg("--display-driver")
         .arg("wayland")
         .arg("--rendering-method")
@@ -169,14 +367,18 @@ fn spawn_spatial(wayland_display: &std::ffi::OsStr) {
         .arg("--path")
         .arg(&project_path)
         .env("WAYLAND_DISPLAY", wayland_display)
-        .env_remove("DISPLAY")
-        .spawn()
-    {
+        .env_remove("DISPLAY");
+
+    configure_child_command(&mut command);
+
+    match command.spawn() {
         Ok(child) => {
             eprintln!("vanta-comp: started Vanta Spatial (pid {})", child.id());
+            Some(child)
         }
         Err(error) => {
             eprintln!("vanta-comp: failed to start Vanta Spatial: {error}");
+            None
         }
     }
 }

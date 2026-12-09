@@ -673,15 +673,11 @@ impl Vanta {
                     for (id, _) in &tiled {
                         if !tree.contains(*id) {
                             let mut insertion_excluded = excluded_ids.clone();
-                            insertion_excluded.extend(
-                                tiled
-                                    .iter()
-                                    .filter_map(|(other_id, _)| {
-                                        (*other_id != *id
-                                            && self.adaptive_overflow_windows.contains(other_id))
-                                        .then_some(*other_id)
-                                    }),
-                            );
+                            insertion_excluded.extend(tiled.iter().filter_map(|(other_id, _)| {
+                                (*other_id != *id
+                                    && self.adaptive_overflow_windows.contains(other_id))
+                                .then_some(*other_id)
+                            }));
                             insertion_excluded.sort_unstable();
                             insertion_excluded.dedup();
 
@@ -729,8 +725,7 @@ impl Vanta {
                             b_overflow
                                 .cmp(&a_overflow)
                                 .then_with(|| {
-                                    (focused_window == Some(*a))
-                                        .cmp(&(focused_window == Some(*b)))
+                                    (focused_window == Some(*a)).cmp(&(focused_window == Some(*b)))
                                 })
                                 .then_with(|| b.cmp(a))
                         });
@@ -740,9 +735,7 @@ impl Vanta {
                                 self.adaptive_overflow_windows.insert(id);
                             }
 
-                            if let Ok(items) =
-                                projection.layout(bounds, gap, adaptive_min_size)
-                            {
+                            if let Ok(items) = projection.layout(bounds, gap, adaptive_min_size) {
                                 layout_items = Some(items);
                                 break;
                             }

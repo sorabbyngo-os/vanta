@@ -4,16 +4,15 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     sync::{
-        Arc,
         atomic::{AtomicU64, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
     thread::{self, JoinHandle},
     time::Duration,
 };
 
 use smithay_client_toolkit::reexports::calloop::channel;
-use vanta_ipc::{Action, PROTOCOL_VERSION, Request, Response};
+use vanta_ipc::{Action, Request, Response, PROTOCOL_VERSION};
 
 const CLIENT_ID: &str = "vanta-shell";
 const MAX_FRAME_SIZE: usize = 8 * 1024;

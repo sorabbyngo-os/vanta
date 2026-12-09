@@ -87,7 +87,11 @@ pub fn draw(
         search_width,
         44,
         13,
-        if search_focused { 0xCC52698A } else { SEARCH_BG },
+        if search_focused {
+            0xCC52698A
+        } else {
+            SEARCH_BG
+        },
     );
 
     canvas.rounded_rect(search_x + 12, search_y + 12, 18, 18, 9, ACCENT);
@@ -106,17 +110,8 @@ pub fn draw(
     );
 
     if search_focused {
-        let caret_x = (search_x + 42) as f32
-            + font.text_width(query, 14.0)
-            + 2.0;
-        canvas.rounded_rect(
-            caret_x as u32,
-            search_y + 13,
-            2,
-            18,
-            1,
-            ACCENT,
-        );
+        let caret_x = (search_x + 42) as f32 + font.text_width(query, 14.0) + 2.0;
+        canvas.rounded_rect(caret_x as u32, search_y + 13, 2, 18, 1, ACCENT);
     }
 
     let grid_x = panel_x + 24;

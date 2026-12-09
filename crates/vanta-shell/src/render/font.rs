@@ -1,5 +1,5 @@
 use super::primitives::Canvas;
-use ab_glyph::{Font, FontArc, ScaleFont, point};
+use ab_glyph::{point, Font, FontArc, ScaleFont};
 
 const PRIMARY_FONT_PATH: &str = "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf";
 

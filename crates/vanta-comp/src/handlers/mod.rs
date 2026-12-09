@@ -180,13 +180,12 @@ impl WlrLayerShellHandler for Vanta {
                     smithay::utils::SERIAL_COUNTER.next_serial(),
                 ) {
                     eprintln!("vanta-comp: failed to restore application focus: {error}");
-                    let _ = self.clear_focus_with_serial(
-                        smithay::utils::SERIAL_COUNTER.next_serial(),
-                    );
+                    let _ =
+                        self.clear_focus_with_serial(smithay::utils::SERIAL_COUNTER.next_serial());
                 }
-            } else if let Err(error) = self.clear_focus_with_serial(
-                smithay::utils::SERIAL_COUNTER.next_serial(),
-            ) {
+            } else if let Err(error) =
+                self.clear_focus_with_serial(smithay::utils::SERIAL_COUNTER.next_serial())
+            {
                 eprintln!("vanta-comp: failed to clear focus after layer destruction: {error}");
             }
         }
