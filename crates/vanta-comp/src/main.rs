@@ -382,3 +382,52 @@ fn spawn_spatial(wayland_display: &std::ffi::OsStr) -> Option<std::process::Chil
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod shutdown_tests {
+    use super::{configure_child_command, stop_child};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+
+    fn spawn_test_child(script: &str) -> Child {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(script);
+        configure_child_command(&mut command);
+        command.spawn().expect("spawn test child")
+    }
+
+    fn assert_process_group_gone(pid: u32) {
+        let result = unsafe { libc::kill(-(pid as libc::pid_t), 0) };
+
+        assert_eq!(result, -1, "process group {pid} should no longer exist");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+
+    #[test]
+    fn shutdown_stops_child_process_group() {
+        let child = spawn_test_child("exec /usr/bin/sleep 30");
+        let pid = child.id();
+        let mut child = Some(child);
+
+        stop_child(&mut child, "shutdown-test");
+
+        assert!(child.is_none());
+        assert_process_group_gone(pid);
+    }
+
+    #[test]
+    fn shutdown_kills_helper_that_ignores_sigterm() {
+        let child =
+            spawn_test_child("trap 'exit 0' TERM; (trap '' TERM; exec /usr/bin/sleep 30) & wait");
+        let pid = child.id();
+        let mut child = Some(child);
+
+        stop_child(&mut child, "shutdown-helper-test");
+
+        assert!(child.is_none());
+        assert_process_group_gone(pid);
+    }
+}
