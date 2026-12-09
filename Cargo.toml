@@ -7,4 +7,5 @@ members = [
     "crates/vanta-system",
     "crates/vanta-apps",
     "crates/vanta-settings",
+    "crates/vanta-controls",
 ]

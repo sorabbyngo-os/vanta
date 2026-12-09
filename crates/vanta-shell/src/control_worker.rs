@@ -7,10 +7,8 @@ use std::{
 
 use smithay_client_toolkit::reexports::calloop::channel;
 
-use crate::{
-    audio::AudioController,
-    render::quick_settings::{ControlAction, ControlState},
-};
+use vanta_controls::{audio::AudioController, ControlCommand};
+use crate::render::quick_settings::{ControlAction, ControlState};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(750);
 
@@ -156,7 +154,24 @@ impl ControlWorker {
                             }
                         }
                         Ok(WorkerCommand::Perform(action)) => {
-                            state.perform(action);
+                            let command = match action {
+                                ControlAction::ToggleWifi => Some(ControlCommand::ToggleWifi),
+                                ControlAction::ToggleBluetooth => {
+                                    Some(ControlCommand::ToggleBluetooth)
+                                }
+                                ControlAction::SetBrightnessPercent(percent) => {
+                                    Some(ControlCommand::SetBrightnessPercent(percent))
+                                }
+                                ControlAction::SetKeyboardBacklight(level) => {
+                                    Some(ControlCommand::SetKeyboardBacklight(level))
+                                }
+                                _ => None,
+                            };
+
+                            if let Some(command) = command {
+                                state.perform(command);
+                            }
+
                             if event_sender
                                 .send(ControlEvent::State(state.clone()))
                                 .is_err()

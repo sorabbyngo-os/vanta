@@ -1,7 +1,6 @@
 //! Vanta shell — top panel and bottom dock via wlr-layer-shell.
 
 mod application_worker;
-mod audio;
 mod control_worker;
 mod dock_preferences;
 mod ipc;
@@ -554,7 +553,7 @@ impl VantaShell {
 
         let action = render::quick_settings::ControlAction::SetSystemVolumePercent(percent);
 
-        self.control_state.apply_optimistic(action);
+        render::quick_settings::apply_optimistic(&mut self.control_state, action);
         if self.quick_settings_layer.is_some() {
             self.request_quick_settings_redraw();
         }
@@ -575,7 +574,7 @@ impl VantaShell {
 
         let action = render::quick_settings::ControlAction::SetOutputVolumePercent(percent);
 
-        self.control_state.apply_optimistic(action);
+        render::quick_settings::apply_optimistic(&mut self.control_state, action);
         if self.quick_settings_layer.is_some() {
             self.request_quick_settings_redraw();
         }
@@ -2164,7 +2163,7 @@ impl PointerHandler for VantaShell {
                         | render::quick_settings::ControlAction::SetKeyboardBacklight(_)),
                     ) => {
                         // Update the visible control in this event cycle.
-                        self.control_state.apply_optimistic(action);
+                        render::quick_settings::apply_optimistic(&mut self.control_state, action);
                         self.request_quick_settings_redraw();
 
                         if let Err(error) = self.control_worker.perform(action) {

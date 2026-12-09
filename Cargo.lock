@@ -2158,6 +2158,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vanta-controls"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "vanta-ipc"
 version = "0.1.0"
 dependencies = [
@@ -2187,6 +2194,7 @@ dependencies = [
  "smithay-client-toolkit",
  "tiny-skia 0.11.4",
  "vanta-apps",
+ "vanta-controls",
  "vanta-ipc",
  "vanta-system",
  "wayland-client",
