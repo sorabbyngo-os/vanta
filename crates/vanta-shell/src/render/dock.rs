@@ -7,7 +7,10 @@ use vanta_ipc::MinimizedWindowInfo;
 const ICON_SIZE: f32 = 44.0;
 const ICON_GAP: f32 = 6.0;
 const DOCK_PADDING: f32 = 8.0;
-const ICON_COUNT: u32 = 5;
+const ICON_COUNT: u32 = 4;
+const LAUNCHER_SIZE: f32 = 42.0;
+const LAUNCHER_APP_GAP: f32 = 12.0;
+const DOCK_LEFT_MARGIN: f32 = 20.0;
 
 const APP_DOCK_Y: f32 = 8.0;
 const APP_DOCK_RADIUS: f32 = 18.0;
@@ -132,21 +135,37 @@ impl DockBackgroundCache {
 }
 
 fn visible_application_count(applications: &[Application], width: u32) -> usize {
-    let available_width = width as f32 * 0.70;
-    let total_slots = ((available_width - 2.0 * DOCK_PADDING + ICON_GAP) / (ICON_SIZE + ICON_GAP))
-        .floor()
-        .max(1.0) as usize;
+    let available_width = (width as f32 * 0.70 - DOCK_LEFT_MARGIN).max(0.0);
+    let fixed_width = 2.0 * DOCK_PADDING + LAUNCHER_SIZE + LAUNCHER_APP_GAP;
+    let remaining = available_width - fixed_width;
+    let maximum = if remaining >= ICON_SIZE {
+        1 + ((remaining - ICON_SIZE) / (ICON_SIZE + ICON_GAP)).floor() as usize
+    } else {
+        0
+    };
 
     applications
         .iter()
         .filter(|app| is_dock_application(app))
         .count()
-        .min(total_slots.saturating_sub(1))
+        .min(maximum)
 }
 
 fn app_dock_width(applications: &[Application], width: u32) -> f32 {
-    let slots = visible_application_count(applications, width) + 1;
-    slots as f32 * (ICON_SIZE + ICON_GAP) - ICON_GAP + 2.0 * DOCK_PADDING
+    let count = visible_application_count(applications, width);
+    let app_width = if count == 0 {
+        0.0
+    } else {
+        count as f32 * ICON_SIZE + (count - 1) as f32 * ICON_GAP
+    };
+
+    2.0 * DOCK_PADDING
+        + LAUNCHER_SIZE
+        + if count > 0 {
+            LAUNCHER_APP_GAP + app_width
+        } else {
+            0.0
+        }
 }
 
 pub fn is_dock_application(application: &Application) -> bool {
@@ -158,12 +177,16 @@ pub fn is_dock_application(application: &Application) -> bool {
         && (application.exec.is_some() || application.dbus_activatable)
 }
 
-fn app_dock_x(width: u32, applications: &[Application]) -> f32 {
-    ((width as f32 - app_dock_width(applications, width)) * 0.5).max(0.0)
+fn app_dock_x(_width: u32, _applications: &[Application]) -> f32 {
+    DOCK_LEFT_MARGIN
+}
+
+fn launcher_x(dock_x: f32) -> f32 {
+    dock_x + DOCK_PADDING
 }
 
 fn icon_slot_x(index: usize, dock_x: f32) -> f32 {
-    dock_x + DOCK_PADDING + index as f32 * (ICON_SIZE + ICON_GAP)
+    launcher_x(dock_x) + LAUNCHER_SIZE + LAUNCHER_APP_GAP + index as f32 * (ICON_SIZE + ICON_GAP)
 }
 
 pub fn dock_application_at(
@@ -186,13 +209,13 @@ pub fn dock_application_at(
 
 pub fn application_grid_icon_at(x: f64, y: f64, applications: &[Application], width: u32) -> bool {
     let dock_x = app_dock_x(width, applications);
-    let icon_x = icon_slot_x(visible_application_count(applications, width), dock_x);
-    let icon_y = APP_DOCK_Y + (super::theme::DOCK_HEIGHT as f32 - ICON_SIZE) * 0.5;
+    let icon_x = launcher_x(dock_x);
+    let icon_y = APP_DOCK_Y + (super::theme::DOCK_HEIGHT as f32 - LAUNCHER_SIZE) * 0.5;
 
     x >= icon_x as f64
-        && x < (icon_x + ICON_SIZE) as f64
+        && x < (icon_x + LAUNCHER_SIZE) as f64
         && y >= icon_y as f64
-        && y < (icon_y + ICON_SIZE) as f64
+        && y < (icon_y + LAUNCHER_SIZE) as f64
 }
 
 fn card_layout(
@@ -316,7 +339,7 @@ pub fn draw(
     let dock_y = APP_DOCK_Y;
 
     // App dock glass background. Separate cache work from recurring compositing.
-    if dock_width <= width as f32 * 0.70 {
+    if dock_x + dock_width <= width as f32 * 0.70 {
         let cache_started = measure.then(Instant::now);
 
         let cache = background_cache
@@ -345,7 +368,7 @@ pub fn draw(
     let mut stage_started = measure.then(Instant::now);
 
     // Render only real installed applications in the application slots.
-    if dock_width <= width as f32 * 0.70 {
+    if dock_x + dock_width <= width as f32 * 0.70 {
         let cache = icon_cache.get_or_insert_with(|| IconCache::new(colors));
         cache.refresh_if_needed(colors);
 
@@ -385,15 +408,10 @@ pub fn draw(
             }
         }
 
-        // Dedicated application-grid launcher, after the executable apps.
-        let grid_x = icon_slot_x(visible_count, dock_x);
-        canvas.blit_premultiplied(
-            &cache.icons[(ICON_COUNT - 1) as usize],
-            ICON_SIZE as u32,
-            ICON_SIZE as u32,
-            grid_x as u32,
-            y as u32,
-        );
+        // Compact launcher stays at the left edge; pinned apps follow it.
+        let grid_x = launcher_x(dock_x);
+        let grid_y = dock_y + (dock_height - LAUNCHER_SIZE) * 0.5;
+        draw_launcher_icon(canvas, grid_x, grid_y, colors);
     }
 
     if let Some(started) = stage_started {
@@ -401,7 +419,7 @@ pub fn draw(
         stage_started = Some(Instant::now());
     }
 
-    if dock_width <= width as f32 * 0.70 {
+    if dock_x + dock_width <= width as f32 * 0.70 {
         draw_workspaces(
             canvas,
             height,
@@ -512,6 +530,28 @@ fn draw_workspaces(
         };
 
         canvas.rounded_rect_f(x, y, DOT_SIZE, DOT_SIZE, 2.0, color);
+    }
+}
+
+fn draw_launcher_icon(canvas: &mut Canvas<'_>, x: f32, y: f32, colors: &Theme) {
+    const SCALE: f32 = LAUNCHER_SIZE / 34.0;
+    let dot_size = 4.5 * SCALE;
+    let dot_gap = 6.0 * SCALE;
+    let dot_origin = 8.0 * SCALE;
+
+    canvas.rounded_rect_f(x, y, LAUNCHER_SIZE, LAUNCHER_SIZE, 11.0 * SCALE, 0xFF3E6870);
+
+    for row in 0..3 {
+        for column in 0..3 {
+            canvas.rounded_rect_f(
+                x + dot_origin + column as f32 * dot_gap,
+                y + dot_origin + row as f32 * dot_gap,
+                dot_size,
+                dot_size,
+                1.5 * SCALE,
+                colors.text,
+            );
+        }
     }
 }
 
