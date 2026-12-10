@@ -2,6 +2,7 @@
 name = "vanta-settings"
 version = "0.1.0"
 edition = "2021"
+autobins = false
 
 [dependencies]
 smithay-client-toolkit = "0.21"
@@ -9,3 +10,13 @@ wayland-client = "0.31"
 ab_glyph = "0.2.32"
 vanta-ipc = { path = "../vanta-ipc" }
 serde_json = "1"
+gtk4 = "0.10"
+vanta-system = { path = "../vanta-system" }
+
+[[bin]]
+name = "vanta-settings"
+path = "src/main.rs"
+
+[[bin]]
+name = "vanta-settings-gtk"
+path = "src/gtk_main.rs"

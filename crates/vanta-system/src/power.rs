@@ -266,6 +266,62 @@ async fn read_profiles(connection: &Connection) -> Result<PowerProfileState, Str
     })
 }
 
+pub(crate) async fn set_power_profile(
+    connection: &Connection,
+    profile: &str,
+) -> Result<(), String> {
+    if profile.trim().is_empty() {
+        return Err("Power profile name cannot be empty".to_string());
+    }
+
+    let current = read_profiles(connection).await?;
+    if !current.profiles.iter().any(|item| item.name == profile) {
+        return Err(format!("Unsupported power profile: {profile}"));
+    }
+
+    async fn set_at(
+        connection: &Connection,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        profile: &str,
+    ) -> Result<(), String> {
+        let proxy = Proxy::new(connection, destination, path, interface)
+            .await
+            .map_err(|error| error.to_string())?;
+
+        proxy
+            .set_property("ActiveProfile", profile)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    match set_at(
+        connection,
+        "org.freedesktop.UPower.PowerProfiles",
+        "/org/freedesktop/UPower/PowerProfiles",
+        "org.freedesktop.UPower.PowerProfiles",
+        profile,
+    )
+    .await
+    {
+        Ok(()) => Ok(()),
+        Err(standard_error) => set_at(
+            connection,
+            "net.hadess.PowerProfiles",
+            "/net/hadess/PowerProfiles",
+            "net.hadess.PowerProfiles",
+            profile,
+        )
+        .await
+        .map_err(|legacy_error| {
+            format!(
+                "Could not set power profile using standard or legacy interface: {standard_error}; {legacy_error}"
+            )
+        }),
+    }
+}
+
 pub(crate) async fn read_power_snapshot(connection: &Connection) -> Result<PowerSnapshot, String> {
     let upower = Proxy::new(
         connection,

@@ -3,6 +3,7 @@
 mod application_worker;
 mod control_worker;
 mod dock_preferences;
+mod gtk_quick_settings;
 mod ipc;
 mod render;
 mod storage_worker;
@@ -135,6 +136,11 @@ fn main() {
     let application_worker = application_worker::ApplicationWorker::new(application_sender)
         .expect("Failed to start the Application worker");
 
+    let (gtk_action_sender, gtk_action_receiver) =
+        std::sync::mpsc::channel::<render::quick_settings::ControlAction>();
+    let gtk_quick_settings = gtk_quick_settings::GtkQuickSettings::new(gtk_action_sender)
+        .expect("Failed to initialize GTK quick settings");
+
     render::icon_cache::initialize(icon_sender).expect("Failed to initialize the icon loader");
     let font_renderer = render::font::FontRenderer::load().expect("Failed to load Vanta's UI font");
     let theme_path = std::env::var_os("VANTA_THEME_FILE")
@@ -196,6 +202,7 @@ fn main() {
         panel_layer: Some(panel_layer),
         dock_layer: Some(dock_layer),
         quick_settings_layer: None,
+        quick_settings_visible: false,
         quick_settings_pool: None,
         quick_settings_width: QUICK_SETTINGS_WIDTH,
         quick_settings_height: QUICK_SETTINGS_HEIGHT,
@@ -245,6 +252,8 @@ fn main() {
         dock_icon_cache: None,
         dock_background_cache: None,
         control_worker,
+        gtk_quick_settings,
+        gtk_action_receiver,
         _storage_worker: storage_worker,
         application_worker,
 
@@ -296,6 +305,15 @@ fn main() {
         if let Err(error) = event_loop.dispatch(Duration::from_millis(16), &mut shell) {
             eprintln!("vanta-shell: Wayland event dispatch failed: {error:?}");
             break;
+        }
+
+        let context = gtk::glib::MainContext::default();
+        while context.pending() {
+            context.iteration(false);
+        }
+
+        while let Ok(action) = shell.gtk_action_receiver.try_recv() {
+            shell.handle_quick_settings_action(Some(action));
         }
 
         shell.flush_quick_settings_redraw();
@@ -431,6 +449,7 @@ struct VantaShell {
     panel_layer: Option<LayerSurface>,
     dock_layer: Option<LayerSurface>,
     quick_settings_layer: Option<LayerSurface>,
+    quick_settings_visible: bool,
     quick_settings_pool: Option<SlotPool>,
     quick_settings_width: u32,
     quick_settings_height: u32,
@@ -456,6 +475,8 @@ struct VantaShell {
     quick_settings_add_workspace_hovered: bool,
     control_state: render::quick_settings::ControlState,
     control_worker: control_worker::ControlWorker,
+    gtk_quick_settings: gtk_quick_settings::GtkQuickSettings,
+    gtk_action_receiver: std::sync::mpsc::Receiver<render::quick_settings::ControlAction>,
     _storage_worker: storage_worker::StorageWorker,
     application_worker: application_worker::ApplicationWorker,
     applications: Vec<Application>,
@@ -538,7 +559,7 @@ impl VantaShell {
                 if !self.dock_first_configure {
                     let _ = self.draw_dock(false);
                 }
-                if self.quick_settings_layer.is_some() {
+                if self.quick_settings_visible {
                     self.request_quick_settings_redraw();
                 }
             }
@@ -561,7 +582,7 @@ impl VantaShell {
         let action = render::quick_settings::ControlAction::SetSystemVolumePercent(percent);
 
         render::quick_settings::apply_optimistic(&mut self.control_state, action);
-        if self.quick_settings_layer.is_some() {
+        if self.quick_settings_visible {
             self.request_quick_settings_redraw();
         }
 
@@ -582,7 +603,7 @@ impl VantaShell {
         let action = render::quick_settings::ControlAction::SetOutputVolumePercent(percent);
 
         render::quick_settings::apply_optimistic(&mut self.control_state, action);
-        if self.quick_settings_layer.is_some() {
+        if self.quick_settings_visible {
             self.request_quick_settings_redraw();
         }
 
@@ -601,7 +622,7 @@ impl VantaShell {
         self.last_brightness_slider_percent = Some(percent);
         self.control_state.brightness_percent = Some(percent);
 
-        if self.quick_settings_layer.is_some() {
+        if self.quick_settings_visible {
             self.request_quick_settings_redraw();
         }
     }
@@ -611,7 +632,7 @@ impl VantaShell {
             control_worker::ControlEvent::State(state) => {
                 if self.control_state != state {
                     self.control_state = state;
-                    if self.quick_settings_layer.is_some() {
+                    if self.quick_settings_visible {
                         self.request_quick_settings_redraw();
                     }
                 }
@@ -731,7 +752,7 @@ impl VantaShell {
                                 let _ = self.draw_dock(false);
                             }
 
-                            if self.quick_settings_layer.is_some() {
+                            if self.quick_settings_visible {
                                 self.request_quick_settings_redraw();
                             }
                         }
@@ -897,8 +918,106 @@ impl VantaShell {
         }
     }
 
-    fn open_quick_settings(&mut self, qh: &QueueHandle<Self>) {
-        if self.quick_settings_layer.is_some() {
+    fn handle_quick_settings_action(
+        &mut self,
+        action: Option<render::quick_settings::ControlAction>,
+    ) {
+        match action {
+            Some(render::quick_settings::ControlAction::Close) => {
+                self.close_quick_settings();
+            }
+            Some(render::quick_settings::ControlAction::OpenWorkspaces) => {
+                self.quick_settings_expanded =
+                    render::quick_settings::ConnectivityPanel::Workspaces;
+                self.quick_settings_workspaces_hovered = false;
+                self.quick_settings_add_workspace_hovered = false;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::SwitchWorkspace(index)) => {
+                if index != self.active_workspace {
+                    if let Err(error) = self.ipc_client.request(Action::SwitchWorkspace { index }) {
+                        eprintln!("vanta-shell: workspace switch request failed: {error}");
+                    }
+                }
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::CreateWorkspace) => {
+                if let Err(error) = self.ipc_client.request(Action::CreateWorkspace) {
+                    eprintln!("vanta-shell: workspace creation request failed: {error}");
+                }
+            }
+            Some(render::quick_settings::ControlAction::OpenWifiDetails) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Wifi;
+                if let Err(error) = self.control_worker.refresh_connectivity() {
+                    eprintln!("vanta-shell: cannot queue Wi-Fi discovery: {error}");
+                }
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::OpenBluetoothDetails) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Bluetooth;
+                if let Err(error) = self.control_worker.refresh_connectivity() {
+                    eprintln!("vanta-shell: cannot queue Bluetooth discovery: {error}");
+                }
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::OpenSound) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Sound;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::OpenBrightness) => {
+                self.quick_settings_expanded =
+                    render::quick_settings::ConnectivityPanel::Brightness;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::OpenAppearance) => {
+                self.quick_settings_expanded =
+                    render::quick_settings::ConnectivityPanel::Appearance;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::OpenKeyboardBacklight) => {
+                if self.control_state.keyboard_backlight.is_some() {
+                    self.quick_settings_expanded =
+                        render::quick_settings::ConnectivityPanel::KeyboardBacklight;
+                    self.request_quick_settings_redraw();
+                }
+            }
+            Some(render::quick_settings::ControlAction::OpenPower) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Power;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::BackToControls) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::RefreshConnectivity) => {
+                if let Err(error) = self.control_worker.refresh_connectivity() {
+                    eprintln!("vanta-shell: cannot queue connectivity refresh: {error}");
+                }
+            }
+            Some(
+                action @ (render::quick_settings::ControlAction::ToggleWifi
+                | render::quick_settings::ControlAction::ToggleBluetooth
+                | render::quick_settings::ControlAction::ToggleMute
+                | render::quick_settings::ControlAction::SetVolumePercent(_)
+                | render::quick_settings::ControlAction::SetSystemVolumePercent(_)
+                | render::quick_settings::ControlAction::SetOutputVolumePercent(_)
+                | render::quick_settings::ControlAction::SetBrightnessPercent(_)
+                | render::quick_settings::ControlAction::SetKeyboardBacklight(_)),
+            ) => {
+                // Update the visible control in this event cycle.
+                render::quick_settings::apply_optimistic(&mut self.control_state, action);
+                self.request_quick_settings_redraw();
+
+                if let Err(error) = self.control_worker.perform(action) {
+                    eprintln!("vanta-shell: cannot queue Controls action: {error}");
+                }
+            }
+            None => {}
+        }
+    }
+    fn open_quick_settings(&mut self, _qh: &QueueHandle<Self>) {
+        if self.quick_settings_visible {
             return;
         }
 
@@ -906,52 +1025,29 @@ impl VantaShell {
             eprintln!("vanta-shell: cannot refresh Controls: {error}");
         }
 
-        let surface = self.compositor.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
-            qh,
-            surface,
-            Layer::Overlay,
-            Some("vanta-quick-settings"),
-            None,
-        );
-
-        layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
-        layer.set_margin(BAR_H as i32 + 8, 12, 0, 0);
-        layer.set_exclusive_zone(0);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-        layer.set_size(self.quick_settings_width, self.quick_settings_height);
-        layer.commit();
-
-        // Keep the SHM pool alive across close/open cycles.
-        // SlotPool reuses released slots and grows automatically when needed.
-        if self.quick_settings_pool.is_none() {
-            let pool_size =
-                self.quick_settings_width as usize * self.quick_settings_height as usize * 4;
-
-            self.quick_settings_pool =
-                Some(SlotPool::new(pool_size, &self.shm).expect("quick settings shm pool"));
-        }
-
-        self.quick_settings_first_configure = true;
-        self.quick_settings_layer = Some(layer);
+        self.quick_settings_visible = true;
+        self.gtk_quick_settings.set_visible(true);
     }
 
     fn close_quick_settings(&mut self) {
+        if !self.quick_settings_visible {
+            return;
+        }
+
         if let Err(error) = self.control_worker.set_visible(false) {
             eprintln!("vanta-shell: cannot pause Controls polling: {error}");
         }
 
-        self.quick_settings_layer = None;
+        self.gtk_quick_settings.set_visible(false);
+        self.quick_settings_visible = false;
         self.quick_settings_redraw_pending = false;
-        // Retain quick_settings_pool so reopening does not recreate SHM.
-        self.quick_settings_first_configure = true;
         self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
         self.quick_settings_workspaces_hovered = false;
         self.quick_settings_add_workspace_hovered = false;
     }
 
     fn request_quick_settings_redraw(&mut self) {
-        if self.quick_settings_layer.is_some() {
+        if self.quick_settings_visible {
             self.quick_settings_redraw_pending = true;
         }
     }
@@ -1041,7 +1137,7 @@ impl VantaShell {
             return;
         }
 
-        if self.quick_settings_layer.is_some() {
+        if self.quick_settings_visible {
             self.close_quick_settings();
         }
 
@@ -2108,109 +2204,7 @@ impl PointerHandler for VantaShell {
                     self.quick_settings_click_started = Some(Instant::now());
                 }
 
-                match action {
-                    Some(render::quick_settings::ControlAction::Close) => {
-                        self.close_quick_settings();
-                    }
-                    Some(render::quick_settings::ControlAction::OpenWorkspaces) => {
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::Workspaces;
-                        self.quick_settings_workspaces_hovered = false;
-                        self.quick_settings_add_workspace_hovered = false;
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::SwitchWorkspace(index)) => {
-                        if index != self.active_workspace {
-                            if let Err(error) =
-                                self.ipc_client.request(Action::SwitchWorkspace { index })
-                            {
-                                eprintln!("vanta-shell: workspace switch request failed: {error}");
-                            }
-                        }
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::None;
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::CreateWorkspace) => {
-                        if let Err(error) = self.ipc_client.request(Action::CreateWorkspace) {
-                            eprintln!("vanta-shell: workspace creation request failed: {error}");
-                        }
-                    }
-                    Some(render::quick_settings::ControlAction::OpenWifiDetails) => {
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::Wifi;
-                        if let Err(error) = self.control_worker.refresh_connectivity() {
-                            eprintln!("vanta-shell: cannot queue Wi-Fi discovery: {error}");
-                        }
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::OpenBluetoothDetails) => {
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::Bluetooth;
-                        if let Err(error) = self.control_worker.refresh_connectivity() {
-                            eprintln!("vanta-shell: cannot queue Bluetooth discovery: {error}");
-                        }
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::OpenSound) => {
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::Sound;
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::OpenBrightness) => {
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::Brightness;
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::OpenAppearance) => {
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::Appearance;
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::OpenKeyboardBacklight) => {
-                        if self.control_state.keyboard_backlight.is_some() {
-                            self.quick_settings_expanded =
-                                render::quick_settings::ConnectivityPanel::KeyboardBacklight;
-                            self.request_quick_settings_redraw();
-                        }
-                    }
-                    Some(render::quick_settings::ControlAction::OpenPower) => {
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::Power;
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::BackToControls) => {
-                        self.quick_settings_expanded =
-                            render::quick_settings::ConnectivityPanel::None;
-                        self.request_quick_settings_redraw();
-                    }
-                    Some(render::quick_settings::ControlAction::RefreshConnectivity) => {
-                        if let Err(error) = self.control_worker.refresh_connectivity() {
-                            eprintln!("vanta-shell: cannot queue connectivity refresh: {error}");
-                        }
-                    }
-                    Some(render::quick_settings::ControlAction::SetVolumePercent(_))
-                    | Some(render::quick_settings::ControlAction::SetSystemVolumePercent(_))
-                    | Some(render::quick_settings::ControlAction::SetOutputVolumePercent(_))
-                    | Some(render::quick_settings::ControlAction::SetBrightnessPercent(_)) => {}
-                    Some(
-                        action @ (render::quick_settings::ControlAction::ToggleWifi
-                        | render::quick_settings::ControlAction::ToggleBluetooth
-                        | render::quick_settings::ControlAction::ToggleMute
-                        | render::quick_settings::ControlAction::SetSystemVolumePercent(_)
-                        | render::quick_settings::ControlAction::SetOutputVolumePercent(_)
-                        | render::quick_settings::ControlAction::SetKeyboardBacklight(_)),
-                    ) => {
-                        // Update the visible control in this event cycle.
-                        render::quick_settings::apply_optimistic(&mut self.control_state, action);
-                        self.request_quick_settings_redraw();
-
-                        if let Err(error) = self.control_worker.perform(action) {
-                            eprintln!("vanta-shell: cannot queue Controls action: {error}");
-                        }
-                    }
-                    None => {}
-                }
+                self.handle_quick_settings_action(action);
                 continue;
             }
 
@@ -2222,7 +2216,7 @@ impl PointerHandler for VantaShell {
             {
                 if render::panel::quick_settings_hit_test(self.panel_width, self.panel_height, x, y)
                 {
-                    if self.quick_settings_layer.is_some() {
+                    if self.quick_settings_visible {
                         self.close_quick_settings();
                     } else {
                         self.open_quick_settings(qh);

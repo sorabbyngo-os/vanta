@@ -103,6 +103,10 @@ impl SystemBus {
         zbus::block_on(power::read_power_snapshot(&self.connection))
     }
 
+    pub fn set_power_profile(&self, profile: &str) -> Result<(), String> {
+        zbus::block_on(power::set_power_profile(&self.connection, profile))
+    }
+
     pub fn bluetooth_snapshot(&self) -> Result<bluetooth::BluetoothSnapshot, String> {
         zbus::block_on(bluetooth::read_bluetooth_snapshot(&self.connection))
     }
