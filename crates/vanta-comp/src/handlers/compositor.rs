@@ -6,7 +6,6 @@ use smithay::{
         protocol::{wl_buffer, wl_surface::WlSurface},
         Client,
     },
-    utils::IsAlive,
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -35,25 +34,6 @@ impl CompositorHandler for Vanta {
 
         let known_layer_surfaces: Vec<_> = self.shell_state().layer_surfaces().collect();
 
-        if !known_layer_surfaces.is_empty() {
-            let alive_count = known_layer_surfaces
-                .iter()
-                .filter(|layer| layer.alive())
-                .count();
-
-            let matching_count = known_layer_surfaces
-                .iter()
-                .filter(|layer| layer.wl_surface() == surface)
-                .count();
-
-            eprintln!(
-                "vanta-comp: layer commit diagnostic: registered={} alive={} matching={}",
-                known_layer_surfaces.len(),
-                alive_count,
-                matching_count,
-            );
-        }
-
         let layer_surface = known_layer_surfaces
             .into_iter()
             .find(|layer| layer.wl_surface() == surface);
@@ -73,34 +53,6 @@ impl CompositorHandler for Vanta {
 
                 if let Some(layer) = layer {
                     map.arrange();
-                    let geometry = map.layer_geometry(&layer);
-                    eprintln!("vanta-comp: arranged layer geometry={geometry:?}");
-                }
-
-                for candidate in map.layers() {
-                    let state = candidate.cached_state();
-
-                    eprintln!(
-                        "VANTA_LAYER_STATE: namespace={} layer={:?} keyboard={:?} focusable={} alive={}",
-                        candidate.namespace(),
-                        candidate.layer(),
-                        state.keyboard_interactivity,
-                        candidate.can_receive_keyboard_focus(),
-                        candidate.alive(),
-                    );
-                }
-
-                for candidate in map.layers() {
-                    let state = candidate.cached_state();
-
-                    eprintln!(
-                        "VANTA_LAYER_STATE: namespace={} layer={:?} keyboard={:?} focusable={} alive={}",
-                        candidate.namespace(),
-                        candidate.layer(),
-                        state.keyboard_interactivity,
-                        candidate.can_receive_keyboard_focus(),
-                        candidate.alive(),
-                    );
                 }
 
                 // Prefer Overlay, then Top; select the topmost Exclusive surface.

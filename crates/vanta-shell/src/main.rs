@@ -204,7 +204,6 @@ fn main() {
         application_grid_layer: None,
         application_grid_pool: None,
         application_grid_background_cache: None,
-        application_grid_card_background_cache: None,
         application_grid_width: INITIAL_WIDTH,
         application_grid_height: 720,
         application_grid_first_configure: true,
@@ -438,7 +437,6 @@ struct VantaShell {
     application_grid_layer: Option<LayerSurface>,
     application_grid_pool: Option<SlotPool>,
     application_grid_background_cache: Option<render::app_grid::AppGridBackgroundCache>,
-    application_grid_card_background_cache: Option<render::app_grid::AppGridCardBackgroundCache>,
     application_grid_width: u32,
     application_grid_height: u32,
     application_grid_first_configure: bool,
@@ -1322,7 +1320,6 @@ impl VantaShell {
             render::app_grid::draw(
                 &mut frame,
                 &mut self.application_grid_background_cache,
-                &mut self.application_grid_card_background_cache,
                 &self.font_renderer,
                 width,
                 height,
@@ -1978,6 +1975,15 @@ impl PointerHandler for VantaShell {
                     x,
                     y,
                 ) {
+                    let panel = render::app_grid::panel_geometry(
+                        self.application_grid_width,
+                        self.application_grid_height,
+                        0,
+                    );
+                    eprintln!(
+                        "VANTA_GRID_DISMISS: pointer=({x:.1},{y:.1}) surface={}x{} panel={panel:?}",
+                        self.application_grid_width, self.application_grid_height,
+                    );
                     self.close_application_grid();
                 } else {
                     let applications = self.filtered_applications();

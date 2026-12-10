@@ -88,76 +88,9 @@ impl AppGridBackgroundCache {
     }
 }
 
-/// Reusable rasterized backgrounds for normal and selected app cards.
-pub struct AppGridCardBackgroundCache {
-    card_width: u32,
-    row_height: u32,
-    normal_pixels: Vec<u8>,
-    selected_pixels: Vec<u8>,
-}
-
-impl AppGridCardBackgroundCache {
-    pub fn new(card_width: u32, row_height: u32) -> Self {
-        let pixel_len = (card_width as usize)
-            .saturating_mul(row_height as usize)
-            .saturating_mul(4);
-
-        let mut normal_pixels = vec![0; pixel_len];
-        {
-            let mut canvas = Canvas::new(&mut normal_pixels, card_width, row_height);
-            canvas.clear(0);
-            canvas.rounded_rect_f(
-                0.0,
-                0.0,
-                card_width as f32,
-                row_height as f32,
-                15.0,
-                CARD_BG,
-            );
-        }
-
-        let mut selected_pixels = vec![0; pixel_len];
-        {
-            let mut canvas = Canvas::new(&mut selected_pixels, card_width, row_height);
-            canvas.clear(0);
-            canvas.rounded_rect_f(
-                0.0,
-                0.0,
-                card_width as f32,
-                row_height as f32,
-                15.0,
-                CARD_SELECTED,
-            );
-        }
-
-        Self {
-            card_width,
-            row_height,
-            normal_pixels,
-            selected_pixels,
-        }
-    }
-
-    pub fn refresh_if_needed(&mut self, card_width: u32, row_height: u32) {
-        if self.card_width != card_width || self.row_height != row_height {
-            *self = Self::new(card_width, row_height);
-        }
-    }
-
-    fn blit_to(&self, canvas: &mut Canvas<'_>, x: u32, y: u32, selected: bool) {
-        let pixels = if selected {
-            &self.selected_pixels
-        } else {
-            &self.normal_pixels
-        };
-        canvas.blit_premultiplied(pixels, self.card_width, self.row_height, x, y);
-    }
-}
-
 pub fn draw(
     canvas: &mut Canvas<'_>,
     background_cache: &mut Option<AppGridBackgroundCache>,
-    card_background_cache: &mut Option<AppGridCardBackgroundCache>,
     font: &FontRenderer,
     width: u32,
     height: u32,
@@ -268,10 +201,6 @@ pub fn draw(
         available_height.saturating_sub(GAP * rows.saturating_sub(1) as u32) / rows.max(1) as u32,
     );
 
-    let card_cache = card_background_cache
-        .get_or_insert_with(|| AppGridCardBackgroundCache::new(card_width, row_height));
-    card_cache.refresh_if_needed(card_width, row_height);
-
     let mut lookup_ms = 0.0_f64;
     let mut card_bg_ms = 0.0_f64;
     let mut decoration_ms = 0.0_f64;
@@ -292,7 +221,18 @@ pub fn draw(
         lookup_ms += lookup_started.elapsed().as_secs_f64() * 1000.0;
 
         let card_bg_started = std::time::Instant::now();
-        card_cache.blit_to(canvas, x, y, selected_card);
+        canvas.rounded_rect_f(
+            x as f32,
+            y as f32,
+            card_width as f32,
+            row_height as f32,
+            15.0,
+            if selected_card {
+                CARD_SELECTED
+            } else {
+                CARD_BG
+            },
+        );
         card_bg_ms += card_bg_started.elapsed().as_secs_f64() * 1000.0;
 
         let decoration_started = std::time::Instant::now();

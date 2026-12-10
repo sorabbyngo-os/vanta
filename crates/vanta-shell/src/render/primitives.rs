@@ -447,45 +447,68 @@ impl<'a> Canvas<'a> {
             return;
         }
 
-        let required = source_width as usize * source_height as usize * 4;
+        let Some(source_stride) = (source_width as usize).checked_mul(4) else {
+            return;
+        };
+        let Some(source_len) = source_stride.checked_mul(source_height as usize) else {
+            return;
+        };
+        let Some(destination_stride) = (self.width as usize).checked_mul(4) else {
+            return;
+        };
 
-        if source.len() < required {
+        if source.len() < source_len {
             return;
         }
 
-        let copy_width = source_width.min(self.width - x);
-        let copy_height = source_height.min(self.height - y);
+        let copy_width = source_width.min(self.width - x) as usize;
+        let copy_height = source_height.min(self.height - y) as usize;
+        let Some(row_bytes) = copy_width.checked_mul(4) else {
+            return;
+        };
 
-        for sy in 0..copy_height {
-            for sx in 0..copy_width {
-                let src_index = ((sy * source_width + sx) * 4) as usize;
-                let dst_index = (((y + sy) * self.width + (x + sx)) * 4) as usize;
+        let destination_x = x as usize * 4;
 
-                let alpha = source[src_index + 3] as u32;
+        for row in 0..copy_height {
+            let source_start = row * source_stride;
+            let destination_start = (y as usize + row) * destination_stride + destination_x;
+
+            let Some(source_row) = source.get(source_start..source_start + row_bytes) else {
+                return;
+            };
+            let Some(destination_row) = self
+                .pixels
+                .get_mut(destination_start..destination_start + row_bytes)
+            else {
+                return;
+            };
+
+            for (src, dst) in source_row
+                .chunks_exact(4)
+                .zip(destination_row.chunks_exact_mut(4))
+            {
+                let alpha = src[3] as u32;
 
                 if alpha == 0 {
                     continue;
                 }
 
                 if alpha == 255 {
-                    self.pixels[dst_index..dst_index + 4]
-                        .copy_from_slice(&source[src_index..src_index + 4]);
+                    dst.copy_from_slice(src);
                     continue;
                 }
 
                 let inverse = 255 - alpha;
 
-                for channel in 0..3 {
-                    let src = source[src_index + channel] as u32;
-                    let dst = self.pixels[dst_index + channel] as u32;
+                let dst_blue = dst[0] as u32;
+                let dst_green = dst[1] as u32;
+                let dst_red = dst[2] as u32;
+                let dst_alpha = dst[3] as u32;
 
-                    self.pixels[dst_index + channel] =
-                        (src + (dst * inverse + 127) / 255).min(255) as u8;
-                }
-
-                let dst_alpha = self.pixels[dst_index + 3] as u32;
-                self.pixels[dst_index + 3] =
-                    (alpha + (dst_alpha * inverse + 127) / 255).min(255) as u8;
+                dst[0] = (src[0] as u32 + (dst_blue * inverse + 127) / 255).min(255) as u8;
+                dst[1] = (src[1] as u32 + (dst_green * inverse + 127) / 255).min(255) as u8;
+                dst[2] = (src[2] as u32 + (dst_red * inverse + 127) / 255).min(255) as u8;
+                dst[3] = (alpha + (dst_alpha * inverse + 127) / 255).min(255) as u8;
             }
         }
     }

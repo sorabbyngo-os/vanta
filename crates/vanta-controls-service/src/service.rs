@@ -114,17 +114,9 @@ impl ControlBackend {
     }
 
     fn perform_control(&mut self, command: ControlCommand) -> ControlResponse {
-        let result = self.state.perform(command);
-        let refresh_result = self.refresh_audio_state();
-
-        match result {
+        match self.state.perform(command) {
             Err(error) => Self::operation_error(&error),
-            Ok(()) => {
-                if let Err(error) = refresh_result {
-                    eprintln!("controls: post-command audio refresh failed: {error}");
-                }
-                self.state_response()
-            }
+            Ok(()) => self.state_response(),
         }
     }
 

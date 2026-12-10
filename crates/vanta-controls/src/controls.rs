@@ -145,8 +145,29 @@ impl ControlState {
             }
         };
 
-        self.refresh();
-        result
+        result?;
+
+        self.apply_command_state(command);
+        Ok(())
+    }
+
+    fn apply_command_state(&mut self, command: ControlCommand) {
+        match command {
+            ControlCommand::SetWifiEnabled(enabled) => {
+                self.wifi_enabled = enabled;
+            }
+            ControlCommand::SetBluetoothEnabled(enabled) => {
+                self.bluetooth_powered = enabled;
+            }
+            ControlCommand::SetBrightnessPercent(percent) => {
+                self.brightness_percent = Some(percent.min(100));
+            }
+            ControlCommand::SetKeyboardBacklight(level) => {
+                if let Some(backlight) = self.keyboard_backlight.as_mut() {
+                    backlight.current = level.min(backlight.maximum);
+                }
+            }
+        }
     }
 }
 
@@ -463,4 +484,73 @@ fn read_brightness() -> Option<u32> {
     }
 
     Some((current.saturating_mul(100) / maximum).min(100) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn successful_wifi_update_changes_only_wifi_enabled() {
+        let mut state = ControlState {
+            wifi_connected: true,
+            bluetooth_powered: true,
+            ..ControlState::default()
+        };
+
+        state.apply_command_state(ControlCommand::SetWifiEnabled(false));
+
+        assert!(!state.wifi_enabled);
+        assert!(state.wifi_connected);
+        assert!(state.bluetooth_powered);
+    }
+
+    #[test]
+    fn successful_bluetooth_update_preserves_other_state() {
+        let mut state = ControlState {
+            wifi_enabled: true,
+            wifi_connected: true,
+            ..ControlState::default()
+        };
+
+        state.apply_command_state(ControlCommand::SetBluetoothEnabled(true));
+
+        assert!(state.bluetooth_powered);
+        assert!(state.wifi_enabled);
+        assert!(state.wifi_connected);
+    }
+
+    #[test]
+    fn brightness_update_is_clamped_and_preserves_other_state() {
+        let mut state = ControlState {
+            wifi_enabled: true,
+            brightness_percent: Some(40),
+            ..ControlState::default()
+        };
+
+        state.apply_command_state(ControlCommand::SetBrightnessPercent(150));
+
+        assert_eq!(state.brightness_percent, Some(100));
+        assert!(state.wifi_enabled);
+    }
+
+    #[test]
+    fn keyboard_backlight_update_is_clamped_to_device_maximum() {
+        let mut state = ControlState {
+            keyboard_backlight: Some(KeyboardBacklightState {
+                device: "dell::kbd_backlight".to_owned(),
+                current: 1,
+                maximum: 2,
+            }),
+            wifi_enabled: true,
+            ..ControlState::default()
+        };
+
+        state.apply_command_state(ControlCommand::SetKeyboardBacklight(5));
+
+        let backlight = state.keyboard_backlight.unwrap();
+        assert_eq!(backlight.current, 2);
+        assert_eq!(backlight.maximum, 2);
+        assert!(state.wifi_enabled);
+    }
 }
