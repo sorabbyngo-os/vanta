@@ -109,7 +109,7 @@ fn main() {
         .insert_source(icon_receiver, |event, _, shell| match event {
             channel::Event::Msg(_) => {
                 shell.request_application_grid_redraw();
-                let _ = shell.draw_dock(false);
+                shell.request_dock_redraw();
             }
             channel::Event::Closed => {
                 eprintln!("vanta-shell: Icon worker channel closed");
@@ -201,6 +201,7 @@ fn main() {
         quick_settings_height: QUICK_SETTINGS_HEIGHT,
         quick_settings_first_configure: true,
         quick_settings_redraw_pending: false,
+        quick_settings_click_started: None,
         application_grid_layer: None,
         application_grid_pool: None,
         application_grid_background_cache: None,
@@ -232,6 +233,7 @@ fn main() {
         dock_height: DOCK_SURFACE_HEIGHT,
         panel_first_configure: true,
         dock_first_configure: true,
+        dock_redraw_pending: false,
         exit: false,
         workspace_count: 1,
         active_workspace: 0,
@@ -298,6 +300,7 @@ fn main() {
 
         shell.flush_quick_settings_redraw();
         shell.flush_application_grid_redraw();
+        shell.flush_dock_redraw();
 
         if benchmark_render_enabled && !shell.panel_first_configure && !shell.dock_first_configure {
             let now = Instant::now();
@@ -433,6 +436,7 @@ struct VantaShell {
     quick_settings_height: u32,
     quick_settings_first_configure: bool,
     quick_settings_redraw_pending: bool,
+    quick_settings_click_started: Option<Instant>,
 
     application_grid_layer: Option<LayerSurface>,
     application_grid_pool: Option<SlotPool>,
@@ -474,6 +478,7 @@ struct VantaShell {
 
     panel_first_configure: bool,
     dock_first_configure: bool,
+    dock_redraw_pending: bool,
 
     exit: bool,
     workspace_count: u32,
@@ -957,6 +962,14 @@ impl VantaShell {
         }
 
         self.quick_settings_redraw_pending = false;
+
+        if let Some(started) = self.quick_settings_click_started {
+            eprintln!(
+                "VANTA_CLICK_PROFILE: release_to_draw_start={:.2}ms",
+                started.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
+
         self.draw_quick_settings();
     }
 
@@ -974,6 +987,7 @@ impl VantaShell {
             return;
         }
 
+        let render_started = Instant::now();
         let stride = width as i32 * 4;
         let (buffer, canvas) = pool
             .create_buffer(
@@ -1002,10 +1016,24 @@ impl VantaShell {
             );
         }
 
+        let render_elapsed = render_started.elapsed();
+        let submit_started = Instant::now();
+
         let surface = layer.wl_surface();
         surface.damage_buffer(0, 0, width as i32, height as i32);
         buffer.attach_to(surface).unwrap();
         layer.commit();
+
+        let submit_elapsed = submit_started.elapsed();
+
+        if let Some(started) = self.quick_settings_click_started.take() {
+            eprintln!(
+                "VANTA_CLICK_PROFILE: render={:.2}ms submit={:.2}ms release_to_commit={:.2}ms",
+                render_elapsed.as_secs_f64() * 1000.0,
+                submit_elapsed.as_secs_f64() * 1000.0,
+                started.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
     }
 
     fn open_application_grid(&mut self, qh: &QueueHandle<Self>) {
@@ -1066,6 +1094,20 @@ impl VantaShell {
         self.application_grid_hovered = None;
         self.application_grid_keyboard_navigation = false;
         eprintln!("vanta-shell: application grid closed");
+    }
+
+    fn request_dock_redraw(&mut self) {
+        if self.dock_layer.is_some() && !self.dock_first_configure {
+            self.dock_redraw_pending = true;
+        }
+    }
+
+    fn flush_dock_redraw(&mut self) {
+        if !self.dock_redraw_pending {
+            return;
+        }
+        self.dock_redraw_pending = false;
+        let _ = self.draw_dock(false);
     }
 
     fn request_application_grid_redraw(&mut self) {
@@ -2032,7 +2074,7 @@ impl PointerHandler for VantaShell {
                 .as_ref()
                 .is_some_and(|layer| &event.surface == layer.wl_surface())
             {
-                match render::quick_settings::hit_test(
+                let action = render::quick_settings::hit_test(
                     self.quick_settings_width,
                     self.quick_settings_height,
                     x,
@@ -2042,7 +2084,31 @@ impl PointerHandler for VantaShell {
                     &self.control_state,
                     self.quick_settings_workspaces_hovered,
                     self.quick_settings_add_workspace_hovered,
+                );
+
+                if matches!(
+                    &action,
+                    Some(
+                        render::quick_settings::ControlAction::OpenWorkspaces
+                            | render::quick_settings::ControlAction::SwitchWorkspace(_)
+                            | render::quick_settings::ControlAction::OpenWifiDetails
+                            | render::quick_settings::ControlAction::OpenBluetoothDetails
+                            | render::quick_settings::ControlAction::OpenSound
+                            | render::quick_settings::ControlAction::OpenBrightness
+                            | render::quick_settings::ControlAction::OpenAppearance
+                            | render::quick_settings::ControlAction::OpenKeyboardBacklight
+                            | render::quick_settings::ControlAction::OpenPower
+                            | render::quick_settings::ControlAction::BackToControls
+                            | render::quick_settings::ControlAction::ToggleWifi
+                            | render::quick_settings::ControlAction::ToggleBluetooth
+                            | render::quick_settings::ControlAction::ToggleMute
+                            | render::quick_settings::ControlAction::SetKeyboardBacklight(_)
+                    )
                 ) {
+                    self.quick_settings_click_started = Some(Instant::now());
+                }
+
+                match action {
                     Some(render::quick_settings::ControlAction::Close) => {
                         self.close_quick_settings();
                     }
