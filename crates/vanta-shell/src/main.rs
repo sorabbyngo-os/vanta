@@ -3,7 +3,6 @@
 mod application_worker;
 mod control_worker;
 mod dock_preferences;
-mod gtk_quick_settings;
 mod ipc;
 mod render;
 mod storage_worker;
@@ -136,11 +135,6 @@ fn main() {
     let application_worker = application_worker::ApplicationWorker::new(application_sender)
         .expect("Failed to start the Application worker");
 
-    let (gtk_action_sender, gtk_action_receiver) =
-        std::sync::mpsc::channel::<render::quick_settings::ControlAction>();
-    let gtk_quick_settings = gtk_quick_settings::GtkQuickSettings::new(gtk_action_sender)
-        .expect("Failed to initialize GTK quick settings");
-
     render::icon_cache::initialize(icon_sender).expect("Failed to initialize the icon loader");
     let font_renderer = render::font::FontRenderer::load().expect("Failed to load Vanta's UI font");
     let theme_path = std::env::var_os("VANTA_THEME_FILE")
@@ -253,8 +247,6 @@ fn main() {
         dock_icon_cache: None,
         dock_background_cache: None,
         control_worker,
-        gtk_quick_settings,
-        gtk_action_receiver,
         _storage_worker: storage_worker,
         application_worker,
 
@@ -306,15 +298,6 @@ fn main() {
         if let Err(error) = event_loop.dispatch(Duration::from_millis(16), &mut shell) {
             eprintln!("vanta-shell: Wayland event dispatch failed: {error:?}");
             break;
-        }
-
-        let context = gtk::glib::MainContext::default();
-        while context.pending() {
-            context.iteration(false);
-        }
-
-        while let Ok(action) = shell.gtk_action_receiver.try_recv() {
-            shell.handle_quick_settings_action(Some(action));
         }
 
         shell.flush_quick_settings_redraw();
@@ -477,8 +460,6 @@ struct VantaShell {
     quick_settings_action_hovered: Option<render::quick_settings::ControlAction>,
     control_state: render::quick_settings::ControlState,
     control_worker: control_worker::ControlWorker,
-    gtk_quick_settings: gtk_quick_settings::GtkQuickSettings,
-    gtk_action_receiver: std::sync::mpsc::Receiver<render::quick_settings::ControlAction>,
     _storage_worker: storage_worker::StorageWorker,
     application_worker: application_worker::ApplicationWorker,
     applications: Vec<Application>,
@@ -1018,7 +999,7 @@ impl VantaShell {
             None => {}
         }
     }
-    fn open_quick_settings(&mut self, _qh: &QueueHandle<Self>) {
+    fn open_quick_settings(&mut self, qh: &QueueHandle<Self>) {
         if self.quick_settings_visible {
             return;
         }
@@ -1027,8 +1008,32 @@ impl VantaShell {
             eprintln!("vanta-shell: cannot refresh Controls: {error}");
         }
 
+        let surface = self.compositor.create_surface(qh);
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("vanta-quick-settings"),
+            None,
+        );
+
+        layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+        layer.set_margin(BAR_H as i32 + 8, 12, 0, 0);
+        layer.set_exclusive_zone(0);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.set_size(self.quick_settings_width, self.quick_settings_height);
+        layer.commit();
+
+        if self.quick_settings_pool.is_none() {
+            let pool_size =
+                self.quick_settings_width as usize * self.quick_settings_height as usize * 4;
+            self.quick_settings_pool =
+                Some(SlotPool::new(pool_size, &self.shm).expect("quick settings shm pool"));
+        }
+
+        self.quick_settings_first_configure = true;
+        self.quick_settings_layer = Some(layer);
         self.quick_settings_visible = true;
-        self.gtk_quick_settings.set_visible(true);
     }
 
     fn close_quick_settings(&mut self) {
@@ -1040,9 +1045,10 @@ impl VantaShell {
             eprintln!("vanta-shell: cannot pause Controls polling: {error}");
         }
 
-        self.gtk_quick_settings.set_visible(false);
+        self.quick_settings_layer = None;
         self.quick_settings_visible = false;
         self.quick_settings_redraw_pending = false;
+        self.quick_settings_first_configure = true;
         self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
         self.quick_settings_workspaces_hovered = false;
         self.quick_settings_add_workspace_hovered = false;

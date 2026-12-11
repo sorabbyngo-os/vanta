@@ -2554,16 +2554,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vanta-control-center"
-version = "0.1.0"
-dependencies = [
- "gtk4",
- "pkg-config",
- "vanta-controls",
- "vanta-controls-client",
-]
-
-[[package]]
 name = "vanta-controls"
 version = "0.1.0"
 dependencies = [
@@ -2614,7 +2604,6 @@ name = "vanta-shell"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
- "gtk4",
  "pkg-config",
  "png",
  "resvg",
