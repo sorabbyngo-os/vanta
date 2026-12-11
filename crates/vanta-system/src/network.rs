@@ -174,6 +174,20 @@ pub struct WifiState {
     pub bitrate_kbps: Option<u32>,
 }
 
+/// A Wi-Fi access point discovered by NetworkManager.
+#[derive(Debug, Clone)]
+pub struct WifiAccessPoint {
+    pub object_path: String,
+    pub ssid: Option<String>,
+    pub signal_strength: Option<u8>,
+    pub frequency_mhz: Option<u32>,
+    pub hardware_address: Option<String>,
+    pub max_bitrate_kbps: Option<u32>,
+    pub flags: u32,
+    pub wpa_flags: u32,
+    pub rsn_flags: u32,
+}
+
 async fn property<T>(proxy: &Proxy<'_>, name: &str) -> Result<T, String>
 where
     T: DeserializeOwned + zbus::zvariant::Type,
@@ -231,6 +245,71 @@ async fn read_wifi_state(connection: &Connection, device_path: &str) -> Result<W
         frequency_mhz: optional_property(&ap, "Frequency").await,
         bitrate_kbps: optional_property(&wifi, "Bitrate").await,
     })
+}
+
+/// Ask NetworkManager to scan for nearby Wi-Fi access points.
+pub(crate) async fn request_wifi_scan(
+    connection: &Connection,
+    device_path: &str,
+) -> Result<(), String> {
+    let wifi = Proxy::new(connection, NM_BUS, device_path, WIFI_INTERFACE)
+        .await
+        .map_err(|error| format!("Wi-Fi device proxy: {error}"))?;
+
+    let options = std::collections::HashMap::<String, zbus::zvariant::OwnedValue>::new();
+
+    let _: () = wifi
+        .call("RequestScan", &(&options,))
+        .await
+        .map_err(|error| format!("NetworkManager Wi-Fi scan request failed: {error}"))?;
+
+    Ok(())
+}
+
+/// Read the access points currently known to NetworkManager for a Wi-Fi device.
+pub(crate) async fn read_wifi_access_points(
+    connection: &Connection,
+    device_path: &str,
+) -> Result<Vec<WifiAccessPoint>, String> {
+    let wifi = Proxy::new(connection, NM_BUS, device_path, WIFI_INTERFACE)
+        .await
+        .map_err(|error| format!("Wi-Fi device proxy: {error}"))?;
+
+    let paths: Vec<OwnedObjectPath> = wifi
+        .call("GetAllAccessPoints", &())
+        .await
+        .map_err(|error| format!("NetworkManager access-point listing failed: {error}"))?;
+
+    let mut access_points = Vec::with_capacity(paths.len());
+
+    for path in paths {
+        let ap = Proxy::new(connection, NM_BUS, path.as_str(), AP_INTERFACE)
+            .await
+            .map_err(|error| format!("Access point {}: {error}", path.as_str()))?;
+
+        let raw_ssid: Option<Vec<u8>> = optional_property(&ap, "Ssid").await;
+        let ssid = raw_ssid.and_then(|bytes| {
+            if bytes.is_empty() {
+                None
+            } else {
+                Some(String::from_utf8_lossy(&bytes).into_owned())
+            }
+        });
+
+        access_points.push(WifiAccessPoint {
+            object_path: path.to_string(),
+            ssid,
+            signal_strength: optional_property(&ap, "Strength").await,
+            frequency_mhz: optional_property(&ap, "Frequency").await,
+            hardware_address: optional_property(&ap, "HwAddress").await,
+            max_bitrate_kbps: optional_property(&ap, "MaxBitrate").await,
+            flags: optional_property(&ap, "Flags").await.unwrap_or(0),
+            wpa_flags: optional_property(&ap, "WpaFlags").await.unwrap_or(0),
+            rsn_flags: optional_property(&ap, "RsnFlags").await.unwrap_or(0),
+        });
+    }
+
+    Ok(access_points)
 }
 
 async fn read_device(
@@ -1157,6 +1236,37 @@ async fn run_network_monitor(
 
     Ok(())
 }
+/// Enable or disable NetworkManager-managed networking.
+pub(crate) async fn set_networking_enabled(
+    connection: &Connection,
+    enabled: bool,
+) -> Result<(), String> {
+    let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
+        .await
+        .map_err(|error| format!("NetworkManager proxy: {error}"))?;
+
+    let _: () = manager
+        .call("Enable", &(enabled,))
+        .await
+        .map_err(|error| format!("Could not change networking state: {error}"))?;
+
+    Ok(())
+}
+
+/// Enable or disable Wi-Fi through NetworkManager.
+pub(crate) async fn set_wifi_enabled(connection: &Connection, enabled: bool) -> Result<(), String> {
+    let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
+        .await
+        .map_err(|error| format!("NetworkManager proxy: {error}"))?;
+
+    manager
+        .set_property("WirelessEnabled", enabled)
+        .await
+        .map_err(|error| format!("Could not change Wi-Fi state: {error}"))?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod device_lifecycle_tests {
     use super::*;

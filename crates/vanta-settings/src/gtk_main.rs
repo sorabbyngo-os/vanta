@@ -1,3 +1,4 @@
+mod network_page;
 mod overview;
 mod power_page;
 
@@ -549,6 +550,8 @@ fn build_ui(application: &Application) {
             make_appearance_page(provider.clone())
         } else if id == "power" {
             power_page::make_power_page()
+        } else if id == "network" {
+            network_page::make_network_page()
         } else {
             make_page(title, description, cards)
         };

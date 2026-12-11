@@ -99,6 +99,30 @@ impl SystemBus {
         zbus::block_on(network::read_network_snapshot(&self.connection))
     }
 
+    pub fn set_networking_enabled(&self, enabled: bool) -> Result<(), String> {
+        zbus::block_on(network::set_networking_enabled(&self.connection, enabled))
+    }
+
+    pub fn set_wifi_enabled(&self, enabled: bool) -> Result<(), String> {
+        zbus::block_on(network::set_wifi_enabled(&self.connection, enabled))
+    }
+
+    /// Request a Wi-Fi scan on the specified NetworkManager device.
+    pub fn request_wifi_scan(&self, device_path: &str) -> Result<(), String> {
+        zbus::block_on(network::request_wifi_scan(&self.connection, device_path))
+    }
+
+    /// Read Wi-Fi access points currently known for the specified device.
+    pub fn wifi_access_points(
+        &self,
+        device_path: &str,
+    ) -> Result<Vec<network::WifiAccessPoint>, String> {
+        zbus::block_on(network::read_wifi_access_points(
+            &self.connection,
+            device_path,
+        ))
+    }
+
     pub fn power_snapshot(&self) -> Result<power::PowerSnapshot, String> {
         zbus::block_on(power::read_power_snapshot(&self.connection))
     }
