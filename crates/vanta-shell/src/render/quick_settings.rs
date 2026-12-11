@@ -103,17 +103,19 @@ pub fn draw(
     // Dark graphite popup. Individual surfaces provide separation;
     // avoid full-width decorative borders and divider lines.
     canvas.rounded_rect_f(2.0, 2.0, w - 4.0, h - 4.0, 29.0, colors.quick_panel);
-    canvas.rounded_rect_f(4.0, 4.0, w - 8.0, 1.0, 0.5, 0x20FFFFFF);
 
     // Header
-    let (header_title, header_subtitle) = if expanded == ConnectivityPanel::Workspaces {
-        ("Workspaces", "Choose a workspace")
-    } else {
-        ("Control Center", "System controls")
-    };
-
-    font.draw_text(canvas, 18.0, 37.0, header_title, colors.text, 20.0);
-    font.draw_text(canvas, 19.0, 56.0, header_subtitle, colors.text_muted, 10.0);
+    if expanded == ConnectivityPanel::Workspaces {
+        font.draw_text(canvas, 18.0, 37.0, "Workspaces", colors.text, 20.0);
+        font.draw_text(
+            canvas,
+            19.0,
+            56.0,
+            "Choose a workspace",
+            colors.text_muted,
+            10.0,
+        );
+    }
 
     // Workspace controls expand leftward; their right edges remain fixed.
     let workspace_button_x = if workspaces_hovered { 176.0 } else { 212.0 };
@@ -480,26 +482,20 @@ pub fn draw(
         state.bluetooth_powered,
     );
 
-    // Audio card
+    // Sound card with an inline system-volume slider.
     canvas.rounded_rect_f(16.0, 150.0, 344.0, 82.0, 20.0, 0xB8323944);
-    canvas.rounded_rect_f(17.0, 151.0, 342.0, 1.2, 0.6, 0x35FFFFFF);
-    canvas.rounded_rect_f(16.0, 150.0, 344.0, 82.0, 20.0, 0x557F8B9C);
 
-    font.draw_text(canvas, 28.0, 172.0, "Sound output", colors.text, 13.0);
+    let system_volume = state.system_volume_percent.min(100);
+    font.draw_text(canvas, 28.0, 174.0, "Sound output", colors.text, 12.0);
     font.draw_text(
         canvas,
-        28.0,
-        190.0,
-        if state.audio_muted {
-            "Muted"
-        } else {
-            "Output active"
-        },
+        205.0,
+        174.0,
+        &format!("{system_volume}%"),
         colors.text_muted,
         10.0,
     );
 
-    // Mute remains a separate working action.
     let mute_hovered = action_hovered == Some(ControlAction::ToggleMute);
     let mute_surface = if state.audio_muted {
         if mute_hovered {
@@ -512,69 +508,70 @@ pub fn draw(
     } else {
         0xFF343D49
     };
-    canvas.rounded_rect_f(26.0, 197.0, 70.0, 27.0, 13.5, mute_surface);
-    canvas.rounded_rect_f(
-        27.0,
-        198.0,
-        68.0,
-        1.0,
-        0.5,
-        if mute_hovered { 0x85FFFFFF } else { 0x45FFFFFF },
-    );
-    canvas.rounded_rect_f(
-        26.0,
-        197.0,
-        70.0,
-        27.0,
-        13.5,
-        if mute_hovered { 0xB0A8D8F5 } else { 0x657F8B9C },
-    );
+    canvas.rounded_rect_f(274.0, 157.0, 72.0, 25.0, 12.5, mute_surface);
     font.draw_text(
         canvas,
-        39.0,
-        215.0,
+        286.0,
+        174.0,
         if state.audio_muted { "Unmute" } else { "Mute" },
         colors.text,
         10.0,
     );
 
-    font.draw_text(
-        canvas,
-        112.0,
-        215.0,
-        &format!(
-            "System volume · {:.0}%",
-            state.volume.clamp(0.0, 1.0) * 100.0
-        ),
-        colors.text_muted,
-        10.0,
+    canvas.rounded_rect_f(44.0, 203.0, 288.0, 7.0, 3.5, 0xFF252D38);
+    canvas.rounded_rect_f(44.0, 204.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
+    canvas.rounded_rect_f(
+        44.0,
+        203.0,
+        288.0 * system_volume as f32 / 100.0,
+        7.0,
+        3.5,
+        colors.accent,
     );
+    let system_thumb = 44.0 + 288.0 * system_volume as f32 / 100.0;
+    canvas.rounded_rect_f(system_thumb - 8.0, 197.0, 16.0, 19.0, 8.0, 0x604A91D0);
+    canvas.rounded_rect_f(system_thumb - 6.0, 198.0, 12.0, 17.0, 6.0, 0xFFFFFFFF);
+    canvas.rounded_rect_f(system_thumb - 4.0, 200.0, 8.0, 2.0, 1.0, 0x55FFFFFF);
 
-    // Brightness card opens its dedicated floating control.
-    canvas.rounded_rect_f(16.0, 244.0, 344.0, 58.0, 19.0, 0xB8323944);
-    canvas.rounded_rect_f(17.0, 245.0, 342.0, 1.2, 0.6, 0x35FFFFFF);
-    canvas.rounded_rect_f(16.0, 244.0, 344.0, 58.0, 19.0, 0x557F8B9C);
+    // Display card uses the same dimensions and slider treatment.
+    canvas.rounded_rect_f(16.0, 244.0, 344.0, 64.0, 18.0, 0xB8323944);
     font.draw_text(canvas, 28.0, 267.0, "Display brightness", colors.text, 12.0);
 
-    let brightness = state
+    let brightness = state.brightness_percent.unwrap_or(0).min(100);
+    let brightness_label = state
         .brightness_percent
         .map(|value| format!("{value}%"))
         .unwrap_or_else(|| "Unavailable".to_string());
-
-    font.draw_text(canvas, 296.0, 267.0, &brightness, colors.text_muted, 11.0);
     font.draw_text(
         canvas,
-        28.0,
-        289.0,
-        "Open brightness controls",
+        296.0,
+        267.0,
+        &brightness_label,
         colors.text_muted,
-        9.0,
+        11.0,
     );
+
+    if state.brightness_percent.is_some() {
+        canvas.rounded_rect_f(44.0, 286.0, 288.0, 4.0, 2.0, 0xFF252D38);
+        canvas.rounded_rect_f(44.0, 287.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
+        canvas.rounded_rect_f(
+            44.0,
+            286.0,
+            288.0 * brightness as f32 / 100.0,
+            4.0,
+            2.0,
+            colors.accent,
+        );
+        let brightness_thumb = 44.0 + 288.0 * brightness as f32 / 100.0;
+        canvas.rounded_rect_f(brightness_thumb - 6.0, 281.0, 12.0, 14.0, 6.0, 0x604A91D0);
+        canvas.rounded_rect_f(brightness_thumb - 4.0, 282.0, 8.0, 12.0, 4.0, 0xFFFFFFFF);
+        canvas.rounded_rect_f(brightness_thumb - 3.0, 284.0, 6.0, 1.0, 0.5, 0x55FFFFFF);
+    }
 
     // Compact utility shortcuts. Workspace management now lives in the header.
     let mut tiles = vec![(
         16.0,
-        330.0,
+        350.0,
         "Appearance",
         ">",
         ControlAction::OpenAppearance,
@@ -583,25 +580,20 @@ pub fn draw(
     if state.keyboard_backlight.is_some() {
         tiles.push((
             194.0,
-            330.0,
+            350.0,
             "Keyboard backlight",
             ">",
             ControlAction::OpenKeyboardBacklight,
         ));
-        tiles.push((16.0, 396.0, "Power", ">", ControlAction::OpenPower));
+        tiles.push((16.0, 416.0, "Power", ">", ControlAction::OpenPower));
     } else {
-        tiles.push((194.0, 330.0, "Power", ">", ControlAction::OpenPower));
+        tiles.push((194.0, 350.0, "Power", ">", ControlAction::OpenPower));
     }
 
     for (x, y, label, arrow, action) in tiles {
         let hovered = action_hovered == Some(action);
         let surface = if hovered { 0xD0445364 } else { 0xB8323944 };
-        let outline = if hovered { 0xB0A8D8F5 } else { 0x557F8B9C };
-        let highlight = if hovered { 0x85FFFFFF } else { 0x35FFFFFF };
-
         canvas.rounded_rect_f(x, y, 166.0, 56.0, 17.0, surface);
-        canvas.rounded_rect_f(x + 1.0, y + 1.0, 164.0, 1.2, 0.6, highlight);
-        canvas.rounded_rect_f(x, y, 166.0, 56.0, 17.0, outline);
         font.draw_text(canvas, x + 13.0, y + 25.0, label, colors.text, 11.0);
         font.draw_text(
             canvas,
@@ -847,6 +839,14 @@ fn draw_feature_popup(
             canvas.rounded_rect_f(system_thumb - 6.0, 152.0, 12.0, 17.0, 6.0, 0xFFFFFFFF);
             canvas.rounded_rect_f(system_thumb - 4.0, 154.0, 8.0, 2.0, 1.0, 0x55FFFFFF);
 
+            let device_label = if state.output_description.trim().is_empty() {
+                "Default output".to_owned()
+            } else if state.output_is_bluetooth {
+                format!("Bluetooth · {}", state.output_description)
+            } else {
+                state.output_description.clone()
+            };
+
             font.draw_text(
                 canvas,
                 36.0,
@@ -878,11 +878,6 @@ fn draw_feature_popup(
             canvas.rounded_rect_f(output_thumb - 6.0, 224.0, 12.0, 17.0, 6.0, 0xFFFFFFFF);
             canvas.rounded_rect_f(output_thumb - 4.0, 226.0, 8.0, 2.0, 1.0, 0x55FFFFFF);
 
-            let device_label = if state.output_is_bluetooth {
-                format!("Bluetooth · {}", state.output_description)
-            } else {
-                state.output_description.clone()
-            };
             font.draw_text(
                 canvas,
                 36.0,
@@ -1061,13 +1056,8 @@ fn draw_connectivity_tile(
     let arrow_x = x + width - arrow_width;
     let surface = if active { 0xE52B78B8 } else { 0xB8323944 };
     let detail_surface = if active { 0xD51B659F } else { 0xA047505D };
-    let outline = if active { 0x907FCBFF } else { 0x557F8B9C };
-
     canvas.rounded_rect_f(x, y, width, height, 17.0, surface);
     canvas.rounded_rect_f(arrow_x, y, arrow_width, height, 17.0, detail_surface);
-    canvas.rounded_rect_f(x + 1.0, y + 1.0, width - 2.0, 1.2, 0.6, 0x35FFFFFF);
-    canvas.rounded_rect_f(x, y, width, height, 17.0, outline);
-    canvas.rounded_rect_f(arrow_x, y + 12.0, 1.5, height - 24.0, 0.75, 0x70FFFFFF);
 
     font.draw_text(canvas, x + 14.0, y + 28.0, title, colors.text, 15.0);
     font.draw_text(
@@ -1230,28 +1220,39 @@ pub fn hit_test(
     }
 
     if (16.0..360.0).contains(&x) && (150.0..232.0).contains(&y) {
-        if (26.0..96.0).contains(&x) && (194.0..228.0).contains(&y) {
+        if (274.0..346.0).contains(&x) && (157.0..182.0).contains(&y) {
             return Some(ControlAction::ToggleMute);
+        }
+        if (44.0..332.0).contains(&x) && (190.0..218.0).contains(&y) {
+            let percent = (((x - 44.0) / 288.0) * 100.0).round().clamp(0.0, 100.0) as u32;
+            return Some(ControlAction::SetSystemVolumePercent(percent));
         }
         return Some(ControlAction::OpenSound);
     }
 
-    if (16.0..360.0).contains(&x) && (244.0..302.0).contains(&y) {
+    if (16.0..360.0).contains(&x) && (244.0..308.0).contains(&y) {
+        if state.brightness_percent.is_some()
+            && (44.0..332.0).contains(&x)
+            && (277.0..299.0).contains(&y)
+        {
+            let percent = (((x - 44.0) / 288.0) * 100.0).round().clamp(0.0, 100.0) as u32;
+            return Some(ControlAction::SetBrightnessPercent(percent));
+        }
         return Some(ControlAction::OpenBrightness);
     }
 
-    if (16.0..182.0).contains(&x) && (330.0..386.0).contains(&y) {
+    if (16.0..182.0).contains(&x) && (350.0..406.0).contains(&y) {
         return Some(ControlAction::OpenAppearance);
     }
 
     if state.keyboard_backlight.is_some() {
-        if (194.0..360.0).contains(&x) && (330.0..386.0).contains(&y) {
+        if (194.0..360.0).contains(&x) && (350.0..406.0).contains(&y) {
             return Some(ControlAction::OpenKeyboardBacklight);
         }
-        if (16.0..182.0).contains(&x) && (396.0..452.0).contains(&y) {
+        if (16.0..182.0).contains(&x) && (416.0..472.0).contains(&y) {
             return Some(ControlAction::OpenPower);
         }
-    } else if (194.0..360.0).contains(&x) && (330.0..386.0).contains(&y) {
+    } else if (194.0..360.0).contains(&x) && (350.0..406.0).contains(&y) {
         return Some(ControlAction::OpenPower);
     }
 

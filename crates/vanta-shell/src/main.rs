@@ -182,6 +182,7 @@ fn main() {
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
         pointer: None,
+        left_button_pressed_surface: None,
         keyboard: None,
         keyboard_modifiers: Default::default(),
         compositor: compositor.clone(),
@@ -417,6 +418,7 @@ struct VantaShell {
     seat_state: SeatState,
     output_state: OutputState,
     pointer: Option<wl_pointer::WlPointer>,
+    left_button_pressed_surface: Option<wl_surface::WlSurface>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     keyboard_modifiers: smithay_client_toolkit::seat::keyboard::Modifiers,
     compositor: CompositorState,
@@ -1018,7 +1020,7 @@ impl VantaShell {
         );
 
         layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
-        layer.set_margin(BAR_H as i32 + 8, 12, 0, 0);
+        layer.set_margin(8, 8, 0, 0);
         layer.set_exclusive_zone(0);
         layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
         layer.set_size(self.quick_settings_width, self.quick_settings_height);
@@ -1869,6 +1871,23 @@ impl PointerHandler for VantaShell {
         events: &[PointerEvent],
     ) {
         for event in events {
+            // A click is valid only when its left-button press began on this surface.
+            let left_release_matches_press = match &event.kind {
+                PointerEventKind::Press {
+                    button: BTN_LEFT, ..
+                } => {
+                    self.left_button_pressed_surface = Some(event.surface.clone());
+                    false
+                }
+                PointerEventKind::Release {
+                    button: BTN_LEFT, ..
+                } => self
+                    .left_button_pressed_surface
+                    .take()
+                    .is_some_and(|surface| surface == event.surface),
+                _ => false,
+            };
+
             // Track Controls hover before filtering for click events.
             let is_panel_surface = self
                 .panel_layer
@@ -1927,7 +1946,34 @@ impl PointerHandler for VantaShell {
                 .as_ref()
                 .is_some_and(|layer| &event.surface == layer.wl_surface());
 
+            let is_grid_surface = self
+                .application_grid_layer
+                .as_ref()
+                .is_some_and(|layer| &event.surface == layer.wl_surface());
+
             let (x, y) = event.position;
+
+            if matches!(
+                &event.kind,
+                PointerEventKind::Press {
+                    button: BTN_LEFT,
+                    ..
+                } | PointerEventKind::Release {
+                    button: BTN_LEFT,
+                    ..
+                }
+            ) {
+                eprintln!(
+                    "VANTA_CLICK_TRACE: kind={:?} pos=({x:.1},{y:.1}) panel={} dock={} quick={} grid={} grid_open={} release_matches_press={}",
+                    event.kind,
+                    is_panel_surface,
+                    is_dock_surface,
+                    is_quick_settings_surface,
+                    is_grid_surface,
+                    self.application_grid_layer.is_some(),
+                    left_release_matches_press,
+                );
+            }
 
             if is_quick_settings_surface {
                 let (next_workspaces_hovered, next_add_hovered) = match &event.kind {
@@ -2087,11 +2133,6 @@ impl PointerHandler for VantaShell {
             }
 
             // Application grid hover tracking.
-            let is_grid_surface = self
-                .application_grid_layer
-                .as_ref()
-                .is_some_and(|layer| &event.surface == layer.wl_surface());
-
             if is_grid_surface {
                 let pointer_event = matches!(
                     &event.kind,
@@ -2133,6 +2174,10 @@ impl PointerHandler for VantaShell {
             else {
                 continue;
             };
+
+            if !left_release_matches_press {
+                continue;
+            }
 
             // Application grid overlay.
             if self

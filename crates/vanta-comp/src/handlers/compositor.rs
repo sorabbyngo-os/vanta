@@ -39,6 +39,7 @@ impl CompositorHandler for Vanta {
             .find(|layer| layer.wl_surface() == surface);
 
         if let Some(layer_surface) = layer_surface {
+            eprintln!("[REDRAW-DIAG] layer commit processed");
             layer_surface.send_pending_configure();
 
             let mut exclusive_focus = None;

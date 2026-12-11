@@ -247,7 +247,7 @@ async fn read_wifi_state(connection: &Connection, device_path: &str) -> Result<W
     })
 }
 
-/// Ask NetworkManager to scan for nearby Wi-Fi access points.
+/// Ask NetworkManager to scan and wait until its scan timestamp advances.
 pub(crate) async fn request_wifi_scan(
     connection: &Connection,
     device_path: &str,
@@ -256,6 +256,10 @@ pub(crate) async fn request_wifi_scan(
         .await
         .map_err(|error| format!("Wi-Fi device proxy: {error}"))?;
 
+    let previous_scan: i64 = property(&wifi, "LastScan")
+        .await
+        .map_err(|error| format!("Could not read previous Wi-Fi scan time: {error}"))?;
+
     let options = std::collections::HashMap::<String, zbus::zvariant::OwnedValue>::new();
 
     let _: () = wifi
@@ -263,7 +267,26 @@ pub(crate) async fn request_wifi_scan(
         .await
         .map_err(|error| format!("NetworkManager Wi-Fi scan request failed: {error}"))?;
 
-    Ok(())
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+
+    loop {
+        futures_timer::Delay::new(std::time::Duration::from_millis(250)).await;
+
+        let latest_scan: i64 = property(&wifi, "LastScan")
+            .await
+            .map_err(|error| format!("Could not check Wi-Fi scan progress: {error}"))?;
+
+        if latest_scan > previous_scan {
+            return Ok(());
+        }
+
+        if std::time::Instant::now() >= deadline {
+            return Err(
+                "NetworkManager accepted the scan request, but LastScan did not update within 15 seconds."
+                    .to_string(),
+            );
+        }
+    }
 }
 
 /// Read the access points currently known to NetworkManager for a Wi-Fi device.
