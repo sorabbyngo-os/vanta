@@ -91,6 +91,7 @@ pub fn draw(
     expanded: ConnectivityPanel,
     workspaces_hovered: bool,
     add_workspace_hovered: bool,
+    action_hovered: Option<ControlAction>,
 ) {
     if width < 100 || height < 100 {
         return;
@@ -480,7 +481,9 @@ pub fn draw(
     );
 
     // Audio card
-    canvas.rounded_rect_f(16.0, 150.0, 344.0, 82.0, 20.0, 0x704A4A52);
+    canvas.rounded_rect_f(16.0, 150.0, 344.0, 82.0, 20.0, 0xB8323944);
+    canvas.rounded_rect_f(17.0, 151.0, 342.0, 1.2, 0.6, 0x35FFFFFF);
+    canvas.rounded_rect_f(16.0, 150.0, 344.0, 82.0, 20.0, 0x557F8B9C);
 
     font.draw_text(canvas, 28.0, 172.0, "Sound output", colors.text, 13.0);
     font.draw_text(
@@ -497,17 +500,34 @@ pub fn draw(
     );
 
     // Mute remains a separate working action.
+    let mute_hovered = action_hovered == Some(ControlAction::ToggleMute);
+    let mute_surface = if state.audio_muted {
+        if mute_hovered {
+            0xFF347FB9
+        } else {
+            0xFF286FA8
+        }
+    } else if mute_hovered {
+        0xFF465666
+    } else {
+        0xFF343D49
+    };
+    canvas.rounded_rect_f(26.0, 197.0, 70.0, 27.0, 13.5, mute_surface);
+    canvas.rounded_rect_f(
+        27.0,
+        198.0,
+        68.0,
+        1.0,
+        0.5,
+        if mute_hovered { 0x85FFFFFF } else { 0x45FFFFFF },
+    );
     canvas.rounded_rect_f(
         26.0,
         197.0,
         70.0,
         27.0,
         13.5,
-        if state.audio_muted {
-            colors.quick_active
-        } else {
-            0xFF41454A
-        },
+        if mute_hovered { 0xB0A8D8F5 } else { 0x657F8B9C },
     );
     font.draw_text(
         canvas,
@@ -531,7 +551,9 @@ pub fn draw(
     );
 
     // Brightness card opens its dedicated floating control.
-    canvas.rounded_rect_f(16.0, 244.0, 344.0, 58.0, 19.0, 0x704A4A52);
+    canvas.rounded_rect_f(16.0, 244.0, 344.0, 58.0, 19.0, 0xB8323944);
+    canvas.rounded_rect_f(17.0, 245.0, 342.0, 1.2, 0.6, 0x35FFFFFF);
+    canvas.rounded_rect_f(16.0, 244.0, 344.0, 58.0, 19.0, 0x557F8B9C);
     font.draw_text(canvas, 28.0, 267.0, "Display brightness", colors.text, 12.0);
 
     let brightness = state
@@ -550,20 +572,49 @@ pub fn draw(
     );
 
     // Compact utility shortcuts. Workspace management now lives in the header.
-    let mut tiles = vec![(16.0, 330.0, "Appearance", ">")];
+    let mut tiles = vec![(
+        16.0,
+        330.0,
+        "Appearance",
+        ">",
+        ControlAction::OpenAppearance,
+    )];
 
     if state.keyboard_backlight.is_some() {
-        tiles.push((194.0, 330.0, "Keyboard backlight", ">"));
-        tiles.push((16.0, 396.0, "Power", ">"));
+        tiles.push((
+            194.0,
+            330.0,
+            "Keyboard backlight",
+            ">",
+            ControlAction::OpenKeyboardBacklight,
+        ));
+        tiles.push((16.0, 396.0, "Power", ">", ControlAction::OpenPower));
     } else {
-        tiles.push((194.0, 330.0, "Power", ">"));
+        tiles.push((194.0, 330.0, "Power", ">", ControlAction::OpenPower));
     }
 
-    for (x, y, label, arrow) in tiles {
-        canvas.rounded_rect_f(x, y, 166.0, 56.0, 17.0, colors.quick_card);
-        canvas.rounded_rect_f(x + 1.0, y + 1.0, 164.0, 1.0, 0.5, 0x28FFFFFF);
+    for (x, y, label, arrow, action) in tiles {
+        let hovered = action_hovered == Some(action);
+        let surface = if hovered { 0xD0445364 } else { 0xB8323944 };
+        let outline = if hovered { 0xB0A8D8F5 } else { 0x557F8B9C };
+        let highlight = if hovered { 0x85FFFFFF } else { 0x35FFFFFF };
+
+        canvas.rounded_rect_f(x, y, 166.0, 56.0, 17.0, surface);
+        canvas.rounded_rect_f(x + 1.0, y + 1.0, 164.0, 1.2, 0.6, highlight);
+        canvas.rounded_rect_f(x, y, 166.0, 56.0, 17.0, outline);
         font.draw_text(canvas, x + 13.0, y + 25.0, label, colors.text, 11.0);
-        font.draw_text(canvas, x + 145.0, y + 34.0, arrow, colors.text_muted, 17.0);
+        font.draw_text(
+            canvas,
+            x + 145.0,
+            y + 34.0,
+            arrow,
+            if hovered {
+                colors.text
+            } else {
+                colors.text_muted
+            },
+            17.0,
+        );
     }
 
     if expanded != ConnectivityPanel::None {
@@ -781,17 +832,20 @@ fn draw_feature_popup(
                 colors.text,
                 10.0,
             );
-            canvas.rounded_rect_f(44.0, 158.0, 288.0, 5.0, 2.5, colors.quick_track);
+            canvas.rounded_rect_f(44.0, 157.0, 288.0, 7.0, 3.5, 0xFF252D38);
+            canvas.rounded_rect_f(44.0, 158.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
             canvas.rounded_rect_f(
                 44.0,
-                158.0,
+                157.0,
                 288.0 * system_volume as f32 / 100.0,
-                5.0,
-                2.5,
+                7.0,
+                3.5,
                 colors.accent,
             );
             let system_thumb = 44.0 + 288.0 * system_volume as f32 / 100.0;
-            canvas.rounded_rect_f(system_thumb - 6.0, 152.0, 12.0, 17.0, 6.0, colors.text);
+            canvas.rounded_rect_f(system_thumb - 8.0, 151.0, 16.0, 19.0, 8.0, 0x604A91D0);
+            canvas.rounded_rect_f(system_thumb - 6.0, 152.0, 12.0, 17.0, 6.0, 0xFFFFFFFF);
+            canvas.rounded_rect_f(system_thumb - 4.0, 154.0, 8.0, 2.0, 1.0, 0x55FFFFFF);
 
             font.draw_text(
                 canvas,
@@ -809,17 +863,20 @@ fn draw_feature_popup(
                 colors.text,
                 10.0,
             );
-            canvas.rounded_rect_f(44.0, 230.0, 288.0, 5.0, 2.5, colors.quick_track);
+            canvas.rounded_rect_f(44.0, 229.0, 288.0, 7.0, 3.5, 0xFF252D38);
+            canvas.rounded_rect_f(44.0, 230.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
             canvas.rounded_rect_f(
                 44.0,
-                230.0,
+                229.0,
                 288.0 * output_volume as f32 / 150.0,
-                5.0,
-                2.5,
+                7.0,
+                3.5,
                 colors.accent,
             );
             let output_thumb = 44.0 + 288.0 * output_volume as f32 / 150.0;
-            canvas.rounded_rect_f(output_thumb - 6.0, 224.0, 12.0, 17.0, 6.0, colors.text);
+            canvas.rounded_rect_f(output_thumb - 8.0, 223.0, 16.0, 19.0, 8.0, 0x604A91D0);
+            canvas.rounded_rect_f(output_thumb - 6.0, 224.0, 12.0, 17.0, 6.0, 0xFFFFFFFF);
+            canvas.rounded_rect_f(output_thumb - 4.0, 226.0, 8.0, 2.0, 1.0, 0x55FFFFFF);
 
             let device_label = if state.output_is_bluetooth {
                 format!("Bluetooth · {}", state.output_description)
@@ -874,17 +931,20 @@ fn draw_feature_popup(
                     colors.text,
                     10.0,
                 );
-                canvas.rounded_rect_f(44.0, 174.0, 288.0, 5.0, 2.5, colors.quick_track);
+                canvas.rounded_rect_f(44.0, 173.0, 288.0, 7.0, 3.5, 0xFF252D38);
+                canvas.rounded_rect_f(44.0, 174.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
                 canvas.rounded_rect_f(
                     44.0,
-                    174.0,
+                    173.0,
                     288.0 * value.min(100) as f32 / 100.0,
-                    5.0,
-                    2.5,
+                    7.0,
+                    3.5,
                     colors.accent,
                 );
                 let thumb = 44.0 + 288.0 * value.min(100) as f32 / 100.0;
-                canvas.rounded_rect_f(thumb - 6.0, 168.0, 12.0, 17.0, 6.0, colors.text);
+                canvas.rounded_rect_f(thumb - 8.0, 167.0, 16.0, 19.0, 8.0, 0x604A91D0);
+                canvas.rounded_rect_f(thumb - 6.0, 168.0, 12.0, 17.0, 6.0, 0xFFFFFFFF);
+                canvas.rounded_rect_f(thumb - 4.0, 170.0, 8.0, 2.0, 1.0, 0x55FFFFFF);
             } else {
                 font.draw_text(
                     canvas,
@@ -951,14 +1011,12 @@ fn draw_tile(
     status: &str,
     active: bool,
 ) {
-    canvas.rounded_rect_f(
-        x,
-        y,
-        width,
-        height,
-        17.0,
-        if active { 0xFF287FC5 } else { 0x704A4A52 },
-    );
+    let surface = if active { 0xE52B78B8 } else { 0xB8323944 };
+    let outline = if active { 0x907FCBFF } else { 0x557F8B9C };
+
+    canvas.rounded_rect_f(x, y, width, height, 17.0, surface);
+    canvas.rounded_rect_f(x + 1.0, y + 1.0, width - 2.0, 1.2, 0.6, 0x35FFFFFF);
+    canvas.rounded_rect_f(x, y, width, height, 17.0, outline);
 
     font.draw_text(canvas, x + 14.0, y + 28.0, title, colors.text, 15.0);
     font.draw_text(canvas, x + 14.0, y + 49.0, status, colors.text_muted, 10.0);
@@ -970,8 +1028,9 @@ fn draw_tile(
         30.0,
         18.0,
         9.0,
-        if active { 0xFF174F7D } else { 0xFF343A43 },
+        if active { 0xFF174F7D } else { 0xFF252B34 },
     );
+    canvas.rounded_rect_f(switch_x + 1.0, y + 23.0, 28.0, 1.0, 0.5, 0x30FFFFFF);
     canvas.rounded_rect_f(
         if active {
             switch_x + 15.0
@@ -1000,29 +1059,15 @@ fn draw_connectivity_tile(
 ) {
     let arrow_width = 48.0;
     let arrow_x = x + width - arrow_width;
+    let surface = if active { 0xE52B78B8 } else { 0xB8323944 };
+    let detail_surface = if active { 0xD51B659F } else { 0xA047505D };
+    let outline = if active { 0x907FCBFF } else { 0x557F8B9C };
 
-    // Main tile communicates the power state.
-    canvas.rounded_rect_f(
-        x,
-        y,
-        width,
-        height,
-        17.0,
-        if active { 0xFF287FC5 } else { 0x704A4A52 },
-    );
-
-    // The arrow occupies an independent, visibly separated hit target.
-    canvas.rounded_rect_f(
-        arrow_x,
-        y,
-        arrow_width,
-        height,
-        17.0,
-        if active { 0xFF176DAE } else { 0x80565C66 },
-    );
-
-    // Divider between the power-toggle area and the details button.
-    canvas.rounded_rect_f(arrow_x, y + 12.0, 1.5, height - 24.0, 0.75, 0x55FFFFFF);
+    canvas.rounded_rect_f(x, y, width, height, 17.0, surface);
+    canvas.rounded_rect_f(arrow_x, y, arrow_width, height, 17.0, detail_surface);
+    canvas.rounded_rect_f(x + 1.0, y + 1.0, width - 2.0, 1.2, 0.6, 0x35FFFFFF);
+    canvas.rounded_rect_f(x, y, width, height, 17.0, outline);
+    canvas.rounded_rect_f(arrow_x, y + 12.0, 1.5, height - 24.0, 0.75, 0x70FFFFFF);
 
     font.draw_text(canvas, x + 14.0, y + 28.0, title, colors.text, 15.0);
     font.draw_text(
@@ -1033,8 +1078,7 @@ fn draw_connectivity_tile(
         colors.text_muted,
         10.0,
     );
-
-    font.draw_text(canvas, arrow_x + 17.0, y + 41.0, ">", colors.text, 19.0);
+    font.draw_text(canvas, arrow_x + 17.0, y + 41.0, "›", colors.text, 19.0);
 }
 
 pub fn hit_test(

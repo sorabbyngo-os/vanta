@@ -225,6 +225,7 @@ fn main() {
         quick_settings_expanded: render::quick_settings::ConnectivityPanel::None,
         quick_settings_workspaces_hovered: false,
         quick_settings_add_workspace_hovered: false,
+        quick_settings_action_hovered: None,
         control_state: render::quick_settings::ControlState::default(),
         volume_slider_dragging: false,
         last_volume_slider_percent: None,
@@ -473,6 +474,7 @@ struct VantaShell {
     quick_settings_expanded: render::quick_settings::ConnectivityPanel,
     quick_settings_workspaces_hovered: bool,
     quick_settings_add_workspace_hovered: bool,
+    quick_settings_action_hovered: Option<render::quick_settings::ControlAction>,
     control_state: render::quick_settings::ControlState,
     control_worker: control_worker::ControlWorker,
     gtk_quick_settings: gtk_quick_settings::GtkQuickSettings,
@@ -1044,6 +1046,7 @@ impl VantaShell {
         self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
         self.quick_settings_workspaces_hovered = false;
         self.quick_settings_add_workspace_hovered = false;
+        self.quick_settings_action_hovered = None;
     }
 
     fn request_quick_settings_redraw(&mut self) {
@@ -1109,6 +1112,7 @@ impl VantaShell {
                 self.quick_settings_expanded,
                 self.quick_settings_workspaces_hovered,
                 self.quick_settings_add_workspace_hovered,
+                self.quick_settings_action_hovered,
             );
         }
 
@@ -1972,6 +1976,29 @@ impl PointerHandler for VantaShell {
                 {
                     self.quick_settings_workspaces_hovered = next_workspaces_hovered;
                     self.quick_settings_add_workspace_hovered = next_add_hovered;
+                    self.request_quick_settings_redraw();
+                }
+
+                let next_action_hovered = match &event.kind {
+                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                        render::quick_settings::hit_test(
+                            self.quick_settings_width,
+                            self.quick_settings_height,
+                            x,
+                            y,
+                            self.workspace_count,
+                            self.quick_settings_expanded,
+                            &self.control_state,
+                            next_workspaces_hovered,
+                            next_add_hovered,
+                        )
+                    }
+                    PointerEventKind::Leave { .. } => None,
+                    _ => self.quick_settings_action_hovered,
+                };
+
+                if next_action_hovered != self.quick_settings_action_hovered {
+                    self.quick_settings_action_hovered = next_action_hovered;
                     self.request_quick_settings_redraw();
                 }
 
