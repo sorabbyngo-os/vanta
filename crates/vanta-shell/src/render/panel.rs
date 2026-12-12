@@ -64,21 +64,8 @@ pub fn draw(
         );
     }
 
-    // Apps and Places navigation.
-    let nav_x = 12.0 + activities_width + 22.0;
-
-    font.draw_text(canvas, nav_x, baseline, "Apps", colors.text_muted, 12.0);
-
-    let places_x = nav_x + font.text_width("Apps", 12.0) + 24.0;
-
-    font.draw_text(
-        canvas,
-        places_x,
-        baseline,
-        "Places",
-        colors.text_muted,
-        12.0,
-    );
+    // Keep the space after the Activities pill available for future widgets.
+    let content_start = 12.0 + activities_width + 22.0;
 
     // Shared geometry keeps the workspace pill clear of Quick Settings.
     let (quick_x, quick_y, quick_width, quick_height) = quick_settings_bounds(width, height);
@@ -86,7 +73,7 @@ pub fn draw(
     let label = format!("WORKSPACE  {} / {}", active + 1, count);
     let label_width = font.text_width(&label, 10.5);
     let pill_width = label_width + 24.0;
-    let pill_x = (quick_x - 10.0 - pill_width).max(nav_x + 150.0);
+    let pill_x = (quick_x - 10.0 - pill_width).max(content_start);
 
     if pill_x + pill_width <= w - 8.0 {
         canvas.rounded_rect_f(
