@@ -107,6 +107,67 @@ impl SystemBus {
         zbus::block_on(network::set_wifi_enabled(&self.connection, enabled))
     }
 
+    /// List saved Wi-Fi profiles without retrieving their credentials.
+    pub fn saved_wifi_networks(&self) -> Result<Vec<network::SavedWifiNetwork>, String> {
+        zbus::block_on(network::list_saved_wifi_networks(&self.connection))
+    }
+
+    /// Activate a saved Wi-Fi profile on the specified device.
+    pub fn activate_saved_wifi(&self, profile_path: &str, device_path: &str) -> Result<(), String> {
+        zbus::block_on(network::activate_saved_wifi(
+            &self.connection,
+            profile_path,
+            device_path,
+        ))
+    }
+
+    /// Forget a saved Wi-Fi profile.
+    pub fn forget_saved_wifi(&self, profile_path: &str) -> Result<(), String> {
+        zbus::block_on(network::forget_saved_wifi(&self.connection, profile_path))
+    }
+
+    /// Start a WPA-protected Wi-Fi hotspot.
+    pub fn start_wifi_hotspot(
+        &self,
+        device_path: &str,
+        ssid: &str,
+        password: &str,
+    ) -> Result<String, String> {
+        zbus::block_on(network::start_wifi_hotspot(
+            &self.connection,
+            device_path,
+            ssid,
+            password,
+        ))
+    }
+
+    /// Stop a Wi-Fi hotspot by its active NetworkManager connection path.
+    pub fn stop_wifi_hotspot(&self, active_connection_path: &str) -> Result<(), String> {
+        zbus::block_on(network::stop_wifi_hotspot(
+            &self.connection,
+            active_connection_path,
+        ))
+    }
+
+    /// Connect to a hidden Wi-Fi network.
+    pub fn connect_hidden_wifi(
+        &self,
+        device_path: &str,
+        ssid: &str,
+        password: &str,
+    ) -> Result<(), String> {
+        zbus::block_on(network::connect_hidden_wifi(
+            &self.connection,
+            device_path,
+            ssid,
+            password,
+        ))
+    }
+
+    pub fn set_wwan_enabled(&self, enabled: bool) -> Result<(), String> {
+        zbus::block_on(network::set_wwan_enabled(&self.connection, enabled))
+    }
+
     /// Request a Wi-Fi scan on the specified NetworkManager device.
     pub fn request_wifi_scan(&self, device_path: &str) -> Result<(), String> {
         zbus::block_on(network::request_wifi_scan(&self.connection, device_path))
@@ -133,6 +194,18 @@ impl SystemBus {
 
     pub fn bluetooth_snapshot(&self) -> Result<bluetooth::BluetoothSnapshot, String> {
         zbus::block_on(bluetooth::read_bluetooth_snapshot(&self.connection))
+    }
+
+    pub fn set_bluetooth_adapter_power(
+        &self,
+        adapter_path: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        zbus::block_on(bluetooth::set_adapter_power(
+            &self.connection,
+            adapter_path,
+            enabled,
+        ))
     }
 
     pub fn storage_snapshot(&self) -> Result<storage::StorageSnapshot, String> {

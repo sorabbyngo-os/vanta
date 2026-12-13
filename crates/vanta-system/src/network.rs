@@ -1,11 +1,12 @@
-//! Read-only NetworkManager integration.
+//! NetworkManager integration for network state and radio controls.
 //!
 //! NetworkManager owns network hardware and connection management.
 //! Vanta discovers devices and observes their state through system D-Bus.
 
 use serde::de::DeserializeOwned;
-use zbus::OwnedObjectPath;
+use std::collections::HashMap;
 use zbus::{Connection, Proxy};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 const NM_BUS: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
@@ -21,6 +22,7 @@ pub struct NetworkSnapshot {
     pub connectivity: NetworkConnectivity,
     pub networking_enabled: bool,
     pub wifi_enabled: bool,
+    pub wwan_enabled: bool,
     pub wifi_hardware_enabled: Option<bool>,
     pub devices: Vec<NetworkDevice>,
 }
@@ -416,6 +418,7 @@ pub(crate) async fn read_network_snapshot(
 
     let networking_enabled = property(&manager, "NetworkingEnabled").await?;
     let wifi_enabled = property(&manager, "WirelessEnabled").await?;
+    let wwan_enabled = property(&manager, "WwanEnabled").await?;
 
     let wifi_hardware_enabled = optional_property(&manager, "WirelessHardwareEnabled").await;
 
@@ -440,6 +443,7 @@ pub(crate) async fn read_network_snapshot(
         connectivity: raw_connectivity.into(),
         networking_enabled,
         wifi_enabled,
+        wwan_enabled,
         wifi_hardware_enabled,
         devices,
     })
@@ -1276,6 +1280,20 @@ pub(crate) async fn set_networking_enabled(
     Ok(())
 }
 
+/// Enable or disable mobile broadband through NetworkManager.
+pub(crate) async fn set_wwan_enabled(connection: &Connection, enabled: bool) -> Result<(), String> {
+    let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
+        .await
+        .map_err(|error| format!("NetworkManager proxy: {error}"))?;
+
+    manager
+        .set_property("WwanEnabled", enabled)
+        .await
+        .map_err(|error| format!("Could not change mobile broadband state: {error}"))?;
+
+    Ok(())
+}
+
 /// Enable or disable Wi-Fi through NetworkManager.
 pub(crate) async fn set_wifi_enabled(connection: &Connection, enabled: bool) -> Result<(), String> {
     let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
@@ -1286,6 +1304,375 @@ pub(crate) async fn set_wifi_enabled(connection: &Connection, enabled: bool) -> 
         .set_property("WirelessEnabled", enabled)
         .await
         .map_err(|error| format!("Could not change Wi-Fi state: {error}"))?;
+
+    Ok(())
+}
+
+/// Connect to a hidden Wi-Fi network using NetworkManager.
+pub(crate) async fn connect_hidden_wifi(
+    connection: &Connection,
+    device_path: &str,
+    ssid: &str,
+    password: &str,
+) -> Result<(), String> {
+    if ssid.trim().is_empty() {
+        return Err("Wi-Fi network name cannot be empty.".into());
+    }
+
+    if !password.is_empty()
+        && !(8..=63).contains(&password.len())
+        && !(password.len() == 64 && password.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("WPA password must contain 8–63 characters or 64 hexadecimal digits.".into());
+    }
+
+    let device = OwnedObjectPath::try_from(device_path)
+        .map_err(|error| format!("Invalid Wi-Fi device path: {error}"))?;
+    let specific_object = OwnedObjectPath::try_from("/")
+        .map_err(|error| format!("Invalid NetworkManager object path: {error}"))?;
+
+    let mut settings: HashMap<String, HashMap<String, OwnedVariant>> = HashMap::new();
+
+    let mut connection_settings = HashMap::new();
+    connection_settings.insert(
+        "id".into(),
+        OwnedVariant::try_from(Variant::from(format!("Vanta: {ssid}")))
+            .map_err(|error| format!("Could not encode connection name: {error}"))?,
+    );
+    connection_settings.insert(
+        "type".into(),
+        OwnedVariant::try_from(Variant::from("802-11-wireless".to_owned()))
+            .map_err(|error| format!("Could not encode connection type: {error}"))?,
+    );
+    connection_settings.insert("autoconnect".into(), OwnedVariant::from(false));
+    settings.insert("connection".into(), connection_settings);
+
+    let mut wireless_settings = HashMap::new();
+    let ssid_bytes = Variant::from(ssid.as_bytes().to_vec());
+    wireless_settings.insert(
+        "ssid".into(),
+        OwnedVariant::try_from(ssid_bytes)
+            .map_err(|error| format!("Could not encode Wi-Fi network name: {error}"))?,
+    );
+    wireless_settings.insert(
+        "mode".into(),
+        OwnedVariant::try_from(Variant::from("infrastructure".to_owned()))
+            .map_err(|error| format!("Could not encode Wi-Fi mode: {error}"))?,
+    );
+    wireless_settings.insert("hidden".into(), OwnedVariant::from(true));
+    settings.insert("802-11-wireless".into(), wireless_settings);
+
+    if !password.is_empty() {
+        let mut security_settings = HashMap::new();
+        security_settings.insert(
+            "key-mgmt".into(),
+            OwnedVariant::try_from(Variant::from("wpa-psk".to_owned()))
+                .map_err(|error| format!("Could not encode security type: {error}"))?,
+        );
+        security_settings.insert(
+            "psk".into(),
+            OwnedVariant::try_from(Variant::from(password.to_owned()))
+                .map_err(|error| format!("Could not encode Wi-Fi password: {error}"))?,
+        );
+        settings.insert("802-11-wireless-security".into(), security_settings);
+    }
+
+    let mut ipv4_settings = HashMap::new();
+    ipv4_settings.insert(
+        "method".into(),
+        OwnedVariant::try_from(Variant::from("auto".to_owned()))
+            .map_err(|error| format!("Could not encode IP configuration: {error}"))?,
+    );
+    settings.insert("ipv4".into(), ipv4_settings);
+
+    let mut ipv6_settings = HashMap::new();
+    ipv6_settings.insert(
+        "method".into(),
+        OwnedVariant::try_from(Variant::from("auto".to_owned()))
+            .map_err(|error| format!("Could not encode IP configuration: {error}"))?,
+    );
+    settings.insert("ipv6".into(), ipv6_settings);
+
+    let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
+        .await
+        .map_err(|error| format!("NetworkManager proxy: {error}"))?;
+
+    let _: (OwnedObjectPath, OwnedObjectPath) = manager
+        .call(
+            "AddAndActivateConnection",
+            &(settings, device, specific_object),
+        )
+        .await
+        .map_err(|error| format!("Could not connect to hidden Wi-Fi network: {error}"))?;
+
+    Ok(())
+}
+
+/// Start a WPA-protected Wi-Fi hotspot and return its active connection path.
+pub(crate) async fn start_wifi_hotspot(
+    connection: &Connection,
+    device_path: &str,
+    ssid: &str,
+    password: &str,
+) -> Result<String, String> {
+    let ssid = ssid.trim();
+
+    if ssid.is_empty() || ssid.as_bytes().len() > 32 {
+        return Err("Hotspot name must contain 1–32 bytes.".into());
+    }
+
+    if !(8..=63).contains(&password.len())
+        && !(password.len() == 64 && password.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("Hotspot password must contain 8–63 characters or 64 hexadecimal digits.".into());
+    }
+
+    let device = OwnedObjectPath::try_from(device_path)
+        .map_err(|error| format!("Invalid Wi-Fi device path: {error}"))?;
+    let specific_object = OwnedObjectPath::try_from("/")
+        .map_err(|error| format!("Invalid NetworkManager object path: {error}"))?;
+
+    let mut settings: HashMap<String, HashMap<String, OwnedVariant>> = HashMap::new();
+
+    let mut connection_settings = HashMap::new();
+    connection_settings.insert(
+        "id".into(),
+        OwnedVariant::try_from(Variant::from(format!("Vanta Hotspot: {ssid}")))
+            .map_err(|error| format!("Could not encode hotspot name: {error}"))?,
+    );
+    connection_settings.insert(
+        "type".into(),
+        OwnedVariant::try_from(Variant::from("802-11-wireless".to_owned()))
+            .map_err(|error| format!("Could not encode connection type: {error}"))?,
+    );
+    connection_settings.insert("autoconnect".into(), OwnedVariant::from(false));
+    settings.insert("connection".into(), connection_settings);
+
+    let mut wireless_settings = HashMap::new();
+    wireless_settings.insert(
+        "ssid".into(),
+        OwnedVariant::try_from(Variant::from(ssid.as_bytes().to_vec()))
+            .map_err(|error| format!("Could not encode hotspot SSID: {error}"))?,
+    );
+    wireless_settings.insert(
+        "mode".into(),
+        OwnedVariant::try_from(Variant::from("ap".to_owned()))
+            .map_err(|error| format!("Could not encode access-point mode: {error}"))?,
+    );
+    wireless_settings.insert(
+        "band".into(),
+        OwnedVariant::try_from(Variant::from("bg".to_owned()))
+            .map_err(|error| format!("Could not encode Wi-Fi band: {error}"))?,
+    );
+    settings.insert("802-11-wireless".into(), wireless_settings);
+
+    let mut security_settings = HashMap::new();
+    security_settings.insert(
+        "key-mgmt".into(),
+        OwnedVariant::try_from(Variant::from("wpa-psk".to_owned()))
+            .map_err(|error| format!("Could not encode security type: {error}"))?,
+    );
+    security_settings.insert(
+        "psk".into(),
+        OwnedVariant::try_from(Variant::from(password.to_owned()))
+            .map_err(|error| format!("Could not encode hotspot password: {error}"))?,
+    );
+    settings.insert("802-11-wireless-security".into(), security_settings);
+
+    let mut ipv4_settings = HashMap::new();
+    ipv4_settings.insert(
+        "method".into(),
+        OwnedVariant::try_from(Variant::from("shared".to_owned()))
+            .map_err(|error| format!("Could not encode shared IPv4 configuration: {error}"))?,
+    );
+    settings.insert("ipv4".into(), ipv4_settings);
+
+    let mut ipv6_settings = HashMap::new();
+    ipv6_settings.insert(
+        "method".into(),
+        OwnedVariant::try_from(Variant::from("ignore".to_owned()))
+            .map_err(|error| format!("Could not encode IPv6 configuration: {error}"))?,
+    );
+    settings.insert("ipv6".into(), ipv6_settings);
+
+    let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
+        .await
+        .map_err(|error| format!("NetworkManager proxy: {error}"))?;
+
+    let (_profile_path, active_connection): (OwnedObjectPath, OwnedObjectPath) = manager
+        .call(
+            "AddAndActivateConnection",
+            &(settings, device, specific_object),
+        )
+        .await
+        .map_err(|error| format!("Could not start Wi-Fi hotspot: {error}"))?;
+
+    Ok(active_connection.to_string())
+}
+
+/// Stop a hotspot using its NetworkManager active-connection path.
+pub(crate) async fn stop_wifi_hotspot(
+    connection: &Connection,
+    active_connection_path: &str,
+) -> Result<(), String> {
+    let active_connection = OwnedObjectPath::try_from(active_connection_path)
+        .map_err(|error| format!("Invalid active connection path: {error}"))?;
+
+    let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
+        .await
+        .map_err(|error| format!("NetworkManager proxy: {error}"))?;
+
+    manager
+        .call::<_, _, ()>("DeactivateConnection", &(active_connection,))
+        .await
+        .map_err(|error| format!("Could not stop Wi-Fi hotspot: {error}"))?;
+
+    Ok(())
+}
+
+/// A saved Wi-Fi profile, without retrieving or exposing its credentials.
+#[derive(Debug, Clone)]
+pub struct SavedWifiNetwork {
+    pub object_path: String,
+    pub id: String,
+    pub uuid: String,
+    pub ssid: String,
+    pub secured: bool,
+}
+
+/// List saved Wi-Fi profiles from NetworkManager.
+pub(crate) async fn list_saved_wifi_networks(
+    connection: &Connection,
+) -> Result<Vec<SavedWifiNetwork>, String> {
+    let settings_path = "/org/freedesktop/NetworkManager/Settings";
+    let settings_interface = "org.freedesktop.NetworkManager.Settings";
+    let profile_interface = "org.freedesktop.NetworkManager.Settings.Connection";
+
+    let settings_proxy = Proxy::new(connection, NM_BUS, settings_path, settings_interface)
+        .await
+        .map_err(|error| format!("NetworkManager settings proxy: {error}"))?;
+
+    let profiles: Vec<OwnedObjectPath> = settings_proxy
+        .call("ListConnections", &())
+        .await
+        .map_err(|error| format!("Could not list saved network profiles: {error}"))?;
+
+    let mut saved = Vec::new();
+
+    for profile_path in profiles {
+        let profile_proxy =
+            Proxy::new(connection, NM_BUS, profile_path.as_str(), profile_interface)
+                .await
+                .map_err(|error| format!("Saved network profile proxy: {error}"))?;
+
+        let profile_settings: HashMap<String, HashMap<String, OwnedVariant>> = profile_proxy
+            .call("GetSettings", &())
+            .await
+            .map_err(|error| format!("Could not read saved network profile: {error}"))?;
+
+        let connection_settings = match profile_settings.get("connection") {
+            Some(settings) => settings,
+            None => continue,
+        };
+
+        let profile_type = connection_settings
+            .get("type")
+            .and_then(|value| String::try_from(value.clone()).ok());
+
+        if profile_type.as_deref() != Some("802-11-wireless") {
+            continue;
+        }
+
+        let id = connection_settings
+            .get("id")
+            .and_then(|value| String::try_from(value.clone()).ok())
+            .unwrap_or_else(|| "Saved Wi-Fi network".to_owned());
+
+        let uuid = connection_settings
+            .get("uuid")
+            .and_then(|value| String::try_from(value.clone()).ok())
+            .unwrap_or_default();
+
+        let wireless_settings = match profile_settings.get("802-11-wireless") {
+            Some(settings) => settings,
+            None => continue,
+        };
+
+        let ssid_bytes = wireless_settings
+            .get("ssid")
+            .and_then(|value| Vec::<u8>::try_from(value.clone()).ok());
+
+        let ssid = ssid_bytes
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|ssid| !ssid.is_empty())
+            .unwrap_or_else(|| id.clone());
+
+        let secured = profile_settings
+            .get("802-11-wireless-security")
+            .and_then(|settings| settings.get("key-mgmt"))
+            .and_then(|value| String::try_from(value.clone()).ok())
+            .is_some_and(|key_mgmt| !key_mgmt.is_empty());
+
+        saved.push(SavedWifiNetwork {
+            object_path: profile_path.to_string(),
+            id,
+            uuid,
+            ssid,
+            secured,
+        });
+    }
+
+    saved.sort_by(|left, right| left.ssid.to_lowercase().cmp(&right.ssid.to_lowercase()));
+
+    Ok(saved)
+}
+
+/// Activate a saved Wi-Fi profile on the specified Wi-Fi device.
+pub(crate) async fn activate_saved_wifi(
+    connection: &Connection,
+    profile_path: &str,
+    device_path: &str,
+) -> Result<(), String> {
+    let profile = OwnedObjectPath::try_from(profile_path)
+        .map_err(|error| format!("Invalid saved profile path: {error}"))?;
+    let device = OwnedObjectPath::try_from(device_path)
+        .map_err(|error| format!("Invalid Wi-Fi device path: {error}"))?;
+    let specific_object = OwnedObjectPath::try_from("/")
+        .map_err(|error| format!("Invalid NetworkManager object path: {error}"))?;
+
+    let proxy = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
+        .await
+        .map_err(|error| format!("NetworkManager proxy: {error}"))?;
+
+    let _: OwnedObjectPath = proxy
+        .call("ActivateConnection", &(profile, device, specific_object))
+        .await
+        .map_err(|error| format!("Could not activate saved Wi-Fi network: {error}"))?;
+
+    Ok(())
+}
+
+/// Delete a saved Wi-Fi profile from NetworkManager.
+pub(crate) async fn forget_saved_wifi(
+    connection: &Connection,
+    profile_path: &str,
+) -> Result<(), String> {
+    let profile = OwnedObjectPath::try_from(profile_path)
+        .map_err(|error| format!("Invalid saved profile path: {error}"))?;
+
+    let proxy = Proxy::new(
+        connection,
+        NM_BUS,
+        profile.as_str(),
+        "org.freedesktop.NetworkManager.Settings.Connection",
+    )
+    .await
+    .map_err(|error| format!("Saved network profile proxy: {error}"))?;
+
+    proxy
+        .call::<_, _, ()>("Delete", &())
+        .await
+        .map_err(|error| format!("Could not forget saved Wi-Fi network: {error}"))?;
 
     Ok(())
 }
