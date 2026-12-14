@@ -636,6 +636,8 @@ mod tests {
             audio: vanta_controls::audio::AudioSnapshot {
                 master_percent: 100,
                 output: None,
+                outputs: Vec::new(),
+                inputs: Vec::new(),
                 active_streams: 0,
             },
         }

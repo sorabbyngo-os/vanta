@@ -1,7 +1,7 @@
-//! Independent software master gain and physical output-volume control.
+//! Independent software master gain and playback-output volume control.
 //!
-//! System master gain is applied to application playback streams. Output
-//! volume is applied to the selected physical sink. No global audio
+//! System master gain is applied to application playback streams. Each
+//! playback sink has an independently controllable volume. No global audio
 //! configuration files are modified.
 
 use std::{
@@ -24,9 +24,21 @@ pub struct OutputDevice {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputDevice {
+    pub name: String,
+    pub description: String,
+    pub volume_percent: u32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSnapshot {
     pub master_percent: u32,
     pub output: Option<OutputDevice>,
+    #[serde(default)]
+    pub outputs: Vec<OutputDevice>,
+    #[serde(default)]
+    pub inputs: Vec<InputDevice>,
     pub active_streams: usize,
 }
 
@@ -121,55 +133,71 @@ impl AudioController {
         Ok(())
     }
 
-    /// Read the selected physical output and its independent sink volume.
-    pub fn read_output(&self) -> Result<Option<OutputDevice>, String> {
-        let default_name = run_pactl(&["get-default-sink"])?;
-        let default_name = String::from_utf8_lossy(&default_name).trim().to_owned();
-        if default_name.is_empty() {
-            return Ok(None);
-        }
-
+    /// Read every available playback output sink.
+    pub fn read_outputs(&self) -> Result<Vec<OutputDevice>, String> {
         let output = run_pactl(&["-f", "json", "list", "sinks"])?;
         let entries: Vec<Value> = serde_json::from_slice(&output)
             .map_err(|error| format!("cannot parse pactl sinks JSON: {error}"))?;
 
-        let Some(sink) = entries
-            .iter()
-            .find(|sink| sink.get("name").and_then(Value::as_str) == Some(default_name.as_str()))
-        else {
-            return Ok(None);
-        };
+        Ok(entries.iter().filter_map(parse_output_device).collect())
+    }
 
-        let properties = sink.get("properties");
-        let bus = properties
-            .and_then(|value| value.get("device.bus"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+    /// Read every available microphone/input source, excluding playback monitors.
+    pub fn read_inputs(&self) -> Result<Vec<InputDevice>, String> {
+        let output = run_pactl(&["-f", "json", "list", "sources"])?;
+        let entries: Vec<Value> = serde_json::from_slice(&output)
+            .map_err(|error| format!("cannot parse pactl sources JSON: {error}"))?;
 
-        let description = sink
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or(&default_name)
-            .to_owned();
+        Ok(entries.iter().filter_map(parse_input_device).collect())
+    }
 
-        let volume_percent = parse_channels(sink.get("volume"))
-            .and_then(|channels| {
-                if channels.is_empty() {
-                    None
-                } else {
-                    let average = channels.values().sum::<f64>() / channels.len() as f64;
-                    Some((average * 100.0).round().clamp(0.0, 150.0) as u32)
-                }
-            })
-            .unwrap_or(0);
+    /// Set the volume of one specific microphone/input source.
+    pub fn set_source_percent(&self, source_name: &str, percent: u32) -> Result<(), String> {
+        if source_name.is_empty()
+            || source_name.len() > 256
+            || source_name.chars().any(char::is_control)
+        {
+            return Err("invalid input source name".to_owned());
+        }
 
-        Ok(Some(OutputDevice {
-            name: default_name,
-            description,
-            is_bluetooth: bus.eq_ignore_ascii_case("bluetooth"),
-            volume_percent,
-            muted: sink.get("mute").and_then(Value::as_bool).unwrap_or(false),
-        }))
+        let value = format!("{}%", percent.min(150));
+        run_pactl_status(&["set-source-volume", source_name, &value])
+    }
+
+    /// Mute or unmute one specific microphone/input source.
+    pub fn set_source_muted(&self, source_name: &str, muted: bool) -> Result<(), String> {
+        if source_name.is_empty()
+            || source_name.len() > 256
+            || source_name.chars().any(char::is_control)
+        {
+            return Err("invalid input source name".to_owned());
+        }
+
+        run_pactl_status(&[
+            "set-source-mute",
+            source_name,
+            if muted { "1" } else { "0" },
+        ])
+    }
+
+    /// Read the selected default output and its independent sink volume.
+    pub fn read_output(&self) -> Result<Option<OutputDevice>, String> {
+        let default_name = self.default_sink_name()?;
+        Ok(self
+            .read_outputs()?
+            .into_iter()
+            .find(|sink| sink.name == default_name))
+    }
+
+    /// Set the volume of one specific playback output sink.
+    pub fn set_sink_percent(&self, sink_name: &str, percent: u32) -> Result<(), String> {
+        if sink_name.is_empty() || sink_name.len() > 256 || sink_name.chars().any(char::is_control)
+        {
+            return Err("invalid output sink name".to_owned());
+        }
+
+        let value = format!("{}%", percent.min(150));
+        run_pactl_status(&["set-sink-volume", sink_name, &value])
     }
 
     pub fn set_output_percent(&self, percent: u32) -> Result<(), String> {
@@ -184,14 +212,25 @@ impl AudioController {
     }
 
     pub fn snapshot(&self) -> Result<AudioSnapshot, String> {
+        let default_name = self.default_sink_name()?;
+        let outputs = self.read_outputs()?;
+        let output = outputs
+            .iter()
+            .find(|sink| sink.name == default_name)
+            .cloned();
+
+        let inputs = self.read_inputs()?;
+
         Ok(AudioSnapshot {
             master_percent: self.master_percent,
-            output: self.read_output()?,
+            output,
+            outputs,
+            inputs,
             active_streams: self.streams.len(),
         })
     }
 
-    fn default_sink_name(&self) -> Result<String, String> {
+    pub fn default_sink_name(&self) -> Result<String, String> {
         let output = run_pactl(&["get-default-sink"])?;
         let name = String::from_utf8_lossy(&output).trim().to_owned();
         if name.is_empty() {
@@ -200,6 +239,85 @@ impl AudioController {
             Ok(name)
         }
     }
+}
+
+fn parse_output_device(sink: &Value) -> Option<OutputDevice> {
+    let name = sink.get("name")?.as_str()?.to_owned();
+    if name.is_empty() {
+        return None;
+    }
+
+    let properties = sink.get("properties");
+    let bus = properties
+        .and_then(|value| value.get("device.bus"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+
+    let description = sink
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or(&name)
+        .to_owned();
+
+    let volume_percent = parse_channels(sink.get("volume"))
+        .and_then(|channels| {
+            if channels.is_empty() {
+                None
+            } else {
+                let average = channels.values().sum::<f64>() / channels.len() as f64;
+                Some((average * 100.0).round().clamp(0.0, 150.0) as u32)
+            }
+        })
+        .unwrap_or(0);
+
+    Some(OutputDevice {
+        name,
+        description,
+        is_bluetooth: bus.eq_ignore_ascii_case("bluetooth"),
+        volume_percent,
+        muted: sink.get("mute").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn parse_input_device(source: &Value) -> Option<InputDevice> {
+    let name = source.get("name")?.as_str()?.to_owned();
+    if name.is_empty() || name.ends_with(".monitor") {
+        return None;
+    }
+
+    let properties = source.get("properties");
+    let device_class = properties
+        .and_then(|value| value.get("device.class"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+
+    if device_class.eq_ignore_ascii_case("monitor") {
+        return None;
+    }
+
+    let description = source
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or(&name)
+        .to_owned();
+
+    let volume_percent = parse_channels(source.get("volume"))
+        .and_then(|channels| {
+            if channels.is_empty() {
+                None
+            } else {
+                let average = channels.values().sum::<f64>() / channels.len() as f64;
+                Some((average * 100.0).round().clamp(0.0, 150.0) as u32)
+            }
+        })
+        .unwrap_or(0);
+
+    Some(InputDevice {
+        name,
+        description,
+        volume_percent,
+        muted: source.get("mute").and_then(Value::as_bool).unwrap_or(false),
+    })
 }
 
 fn parse_channels(volume: Option<&Value>) -> Option<BTreeMap<String, f64>> {
@@ -331,6 +449,69 @@ mod tests {
         let channels = parse_channels(Some(&value)).unwrap();
         assert!((channels["front-left"] - 0.5).abs() < 0.001);
         assert!((channels["front-right"] - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn parses_playback_sink_without_creating_a_monitor_output() {
+        let value: Value = serde_json::json!({
+            "name": "alsa_output.pci-0000_00_1f.3.analog-stereo",
+            "description": "Built-in Audio Analog Stereo",
+            "monitor_source": "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+            "properties": {
+                "device.class": "sound",
+                "device.api": "alsa",
+                "device.bus": "pci",
+                "device.form_factor": "internal"
+            },
+            "volume": {
+                "front-left": {"value": 32768},
+                "front-right": {"value": 32768}
+            },
+            "mute": false
+        });
+
+        let output = parse_output_device(&value).unwrap();
+
+        assert_eq!(output.name, "alsa_output.pci-0000_00_1f.3.analog-stereo");
+        assert_eq!(output.description, "Built-in Audio Analog Stereo");
+        assert_eq!(output.volume_percent, 50);
+        assert!(!output.muted);
+        assert!(!output.is_bluetooth);
+    }
+
+    #[test]
+    fn parses_microphone_source_and_volume() {
+        let value: Value = serde_json::json!({
+            "name": "alsa_input.pci-0000_00_1f.3.analog-stereo",
+            "description": "Built-in Audio Analog Stereo",
+            "properties": {"device.class": "sound"},
+            "volume": {
+                "front-left": {"value": 32768},
+                "front-right": {"value": 32768}
+            },
+            "mute": false
+        });
+
+        let input = parse_input_device(&value).unwrap();
+        assert_eq!(input.name, "alsa_input.pci-0000_00_1f.3.analog-stereo");
+        assert_eq!(input.description, "Built-in Audio Analog Stereo");
+        assert_eq!(input.volume_percent, 50);
+        assert!(!input.muted);
+    }
+
+    #[test]
+    fn excludes_monitor_sources_from_microphone_list() {
+        let named_monitor: Value = serde_json::json!({
+            "name": "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+            "description": "Monitor of Built-in Audio"
+        });
+        let classified_monitor: Value = serde_json::json!({
+            "name": "virtual_monitor",
+            "properties": {"device.class": "monitor"}
+        });
+
+        assert!(parse_input_device(&named_monitor).is_none());
+        assert!(parse_input_device(&classified_monitor).is_none());
     }
 
     #[test]

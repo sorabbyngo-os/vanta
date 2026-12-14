@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::audio::{InputDevice, OutputDevice};
+
 use std::{
     io::Write,
     path::PathBuf,
@@ -40,6 +42,8 @@ pub struct ControlState {
     pub output_description: String,
     pub output_is_bluetooth: bool,
     pub output_muted: bool,
+    pub outputs: Vec<OutputDevice>,
+    pub inputs: Vec<InputDevice>,
     pub audio_stream_count: usize,
     pub volume: f32,
     pub brightness_percent: Option<u32>,
@@ -82,6 +86,8 @@ impl ControlState {
             output_description: String::new(),
             output_is_bluetooth: false,
             output_muted: false,
+            outputs: Vec::new(),
+            inputs: Vec::new(),
             audio_stream_count: 0,
             brightness_percent: read_brightness(),
             keyboard_backlight: read_keyboard_backlight(),
@@ -101,6 +107,8 @@ impl ControlState {
         next.output_description = self.output_description.clone();
         next.output_is_bluetooth = self.output_is_bluetooth;
         next.output_muted = self.output_muted;
+        next.outputs = self.outputs.clone();
+        next.inputs = self.inputs.clone();
         next.audio_stream_count = self.audio_stream_count;
 
         let changed = *self != next;

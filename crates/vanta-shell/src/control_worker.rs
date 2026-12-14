@@ -113,6 +113,22 @@ impl ControlWorker {
                     percent: percent.min(150),
                 })
             }
+            ControlAction::SetSinkVolumePercent { sink_name, percent } => {
+                Some(ControlRequest::SetSinkVolumePercent {
+                    sink_name,
+                    percent: percent.min(150),
+                })
+            }
+            ControlAction::SetSourceVolumePercent {
+                source_name,
+                percent,
+            } => Some(ControlRequest::SetSourceVolumePercent {
+                source_name,
+                percent: percent.min(150),
+            }),
+            ControlAction::SetSourceMuted { source_name, muted } => {
+                Some(ControlRequest::SetSourceMuted { source_name, muted })
+            }
             ControlAction::SetBrightnessPercent(percent) => {
                 Some(ControlRequest::SetBrightnessPercent {
                     percent: percent.min(100),
@@ -136,6 +152,8 @@ impl ControlWorker {
 }
 
 fn state_from_snapshot(snapshot: ControlSnapshot) -> ControlState {
+    let outputs = snapshot.audio.outputs;
+    let inputs = snapshot.audio.inputs;
     let output = snapshot.audio.output;
 
     let (output_volume_percent, output_description, output_is_bluetooth, output_muted) =
@@ -159,6 +177,8 @@ fn state_from_snapshot(snapshot: ControlSnapshot) -> ControlState {
         output_description,
         output_is_bluetooth,
         output_muted,
+        outputs,
+        inputs,
         audio_stream_count: snapshot.audio.active_streams,
         volume: snapshot.audio.master_percent as f32 / 100.0,
         brightness_percent: snapshot.controls.brightness_percent,

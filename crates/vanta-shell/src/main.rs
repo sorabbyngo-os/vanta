@@ -218,14 +218,14 @@ fn main() {
         application_grid_keyboard_focused: false,
         application_grid_search_focused: false,
         quick_settings_expanded: render::quick_settings::ConnectivityPanel::None,
-        quick_settings_workspaces_hovered: false,
-        quick_settings_add_workspace_hovered: false,
         quick_settings_action_hovered: None,
         control_state: render::quick_settings::ControlState::default(),
         volume_slider_dragging: false,
         last_volume_slider_percent: None,
         output_volume_slider_dragging: false,
         last_output_volume_slider_percent: None,
+        sink_volume_slider_dragging: None,
+        last_sink_volume_slider_percent: None,
         brightness_slider_dragging: false,
         last_brightness_slider_percent: None,
         controls_hovered: false,
@@ -457,8 +457,6 @@ struct VantaShell {
     application_grid_keyboard_focused: bool,
     application_grid_search_focused: bool,
     quick_settings_expanded: render::quick_settings::ConnectivityPanel,
-    quick_settings_workspaces_hovered: bool,
-    quick_settings_add_workspace_hovered: bool,
     quick_settings_action_hovered: Option<render::quick_settings::ControlAction>,
     control_state: render::quick_settings::ControlState,
     control_worker: control_worker::ControlWorker,
@@ -472,6 +470,8 @@ struct VantaShell {
     last_volume_slider_percent: Option<u32>,
     output_volume_slider_dragging: bool,
     last_output_volume_slider_percent: Option<u32>,
+    sink_volume_slider_dragging: Option<String>,
+    last_sink_volume_slider_percent: Option<u32>,
     brightness_slider_dragging: bool,
     last_brightness_slider_percent: Option<u32>,
     controls_hovered: bool,
@@ -566,7 +566,7 @@ impl VantaShell {
 
         let action = render::quick_settings::ControlAction::SetSystemVolumePercent(percent);
 
-        render::quick_settings::apply_optimistic(&mut self.control_state, action);
+        render::quick_settings::apply_optimistic(&mut self.control_state, action.clone());
         if self.quick_settings_visible {
             self.request_quick_settings_redraw();
         }
@@ -587,13 +587,35 @@ impl VantaShell {
 
         let action = render::quick_settings::ControlAction::SetOutputVolumePercent(percent);
 
-        render::quick_settings::apply_optimistic(&mut self.control_state, action);
+        render::quick_settings::apply_optimistic(&mut self.control_state, action.clone());
         if self.quick_settings_visible {
             self.request_quick_settings_redraw();
         }
 
         if let Err(error) = self.control_worker.perform(action) {
             eprintln!("vanta-shell: cannot queue output-volume update: {error}");
+        }
+    }
+
+    fn update_sink_volume_slider(&mut self, x: f64) {
+        let Some(sink_name) = self.sink_volume_slider_dragging.clone() else {
+            return;
+        };
+        let percent = (((x - 44.0) / 288.0) * 150.0).round().clamp(0.0, 150.0) as u32;
+
+        if self.last_sink_volume_slider_percent == Some(percent) {
+            return;
+        }
+        self.last_sink_volume_slider_percent = Some(percent);
+
+        let action =
+            render::quick_settings::ControlAction::SetSinkVolumePercent { sink_name, percent };
+        render::quick_settings::apply_optimistic(&mut self.control_state, action.clone());
+        if self.quick_settings_visible {
+            self.request_quick_settings_redraw();
+        }
+        if let Err(error) = self.control_worker.perform(action) {
+            eprintln!("vanta-shell: cannot queue sink-volume update: {error}");
         }
     }
 
@@ -914,8 +936,6 @@ impl VantaShell {
             Some(render::quick_settings::ControlAction::OpenWorkspaces) => {
                 self.quick_settings_expanded =
                     render::quick_settings::ConnectivityPanel::Workspaces;
-                self.quick_settings_workspaces_hovered = false;
-                self.quick_settings_add_workspace_hovered = false;
                 self.request_quick_settings_redraw();
             }
             Some(render::quick_settings::ControlAction::SwitchWorkspace(index)) => {
@@ -944,10 +964,6 @@ impl VantaShell {
                 if let Err(error) = self.control_worker.refresh_connectivity() {
                     eprintln!("vanta-shell: cannot queue Bluetooth discovery: {error}");
                 }
-                self.request_quick_settings_redraw();
-            }
-            Some(render::quick_settings::ControlAction::OpenSound) => {
-                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Sound;
                 self.request_quick_settings_redraw();
             }
             Some(render::quick_settings::ControlAction::OpenBrightness) => {
@@ -987,11 +1003,14 @@ impl VantaShell {
                 | render::quick_settings::ControlAction::SetVolumePercent(_)
                 | render::quick_settings::ControlAction::SetSystemVolumePercent(_)
                 | render::quick_settings::ControlAction::SetOutputVolumePercent(_)
+                | render::quick_settings::ControlAction::SetSinkVolumePercent { .. }
+                | render::quick_settings::ControlAction::SetSourceVolumePercent { .. }
+                | render::quick_settings::ControlAction::SetSourceMuted { .. }
                 | render::quick_settings::ControlAction::SetBrightnessPercent(_)
                 | render::quick_settings::ControlAction::SetKeyboardBacklight(_)),
             ) => {
                 // Update the visible control in this event cycle.
-                render::quick_settings::apply_optimistic(&mut self.control_state, action);
+                render::quick_settings::apply_optimistic(&mut self.control_state, action.clone());
                 self.request_quick_settings_redraw();
 
                 if let Err(error) = self.control_worker.perform(action) {
@@ -1052,8 +1071,6 @@ impl VantaShell {
         self.quick_settings_redraw_pending = false;
         self.quick_settings_first_configure = true;
         self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
-        self.quick_settings_workspaces_hovered = false;
-        self.quick_settings_add_workspace_hovered = false;
         self.quick_settings_action_hovered = None;
     }
 
@@ -1118,9 +1135,7 @@ impl VantaShell {
                 &self.control_state,
                 &self.theme,
                 self.quick_settings_expanded,
-                self.quick_settings_workspaces_hovered,
-                self.quick_settings_add_workspace_hovered,
-                self.quick_settings_action_hovered,
+                self.quick_settings_action_hovered.clone(),
             );
         }
 
@@ -1976,61 +1991,6 @@ impl PointerHandler for VantaShell {
             }
 
             if is_quick_settings_surface {
-                let (next_workspaces_hovered, next_add_hovered) = match &event.kind {
-                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                        if self.quick_settings_expanded
-                            == render::quick_settings::ConnectivityPanel::None
-                        {
-                            let workspace_left = if self.quick_settings_workspaces_hovered {
-                                176.0
-                            } else {
-                                212.0
-                            };
-                            let add_left = if self.quick_settings_add_workspace_hovered {
-                                254.0
-                            } else {
-                                282.0
-                            };
-
-                            (
-                                (workspace_left
-                                    ..workspace_left
-                                        + if self.quick_settings_workspaces_hovered {
-                                            72.0
-                                        } else {
-                                            36.0
-                                        })
-                                    .contains(&x)
-                                    && (14.0..44.0).contains(&y),
-                                (add_left
-                                    ..add_left
-                                        + if self.quick_settings_add_workspace_hovered {
-                                            64.0
-                                        } else {
-                                            36.0
-                                        })
-                                    .contains(&x)
-                                    && (14.0..44.0).contains(&y),
-                            )
-                        } else {
-                            (false, false)
-                        }
-                    }
-                    PointerEventKind::Leave { .. } => (false, false),
-                    _ => (
-                        self.quick_settings_workspaces_hovered,
-                        self.quick_settings_add_workspace_hovered,
-                    ),
-                };
-
-                if next_workspaces_hovered != self.quick_settings_workspaces_hovered
-                    || next_add_hovered != self.quick_settings_add_workspace_hovered
-                {
-                    self.quick_settings_workspaces_hovered = next_workspaces_hovered;
-                    self.quick_settings_add_workspace_hovered = next_add_hovered;
-                    self.request_quick_settings_redraw();
-                }
-
                 let next_action_hovered = match &event.kind {
                     PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                         render::quick_settings::hit_test(
@@ -2041,12 +2001,10 @@ impl PointerHandler for VantaShell {
                             self.workspace_count,
                             self.quick_settings_expanded,
                             &self.control_state,
-                            next_workspaces_hovered,
-                            next_add_hovered,
                         )
                     }
                     PointerEventKind::Leave { .. } => None,
-                    _ => self.quick_settings_action_hovered,
+                    _ => self.quick_settings_action_hovered.clone(),
                 };
 
                 if next_action_hovered != self.quick_settings_action_hovered {
@@ -2066,8 +2024,6 @@ impl PointerHandler for VantaShell {
                             self.workspace_count,
                             self.quick_settings_expanded,
                             &self.control_state,
-                            self.quick_settings_workspaces_hovered,
-                            self.quick_settings_add_workspace_hovered,
                         ) {
                             Some(
                                 render::quick_settings::ControlAction::SetVolumePercent(_)
@@ -2084,6 +2040,14 @@ impl PointerHandler for VantaShell {
                                 self.last_output_volume_slider_percent = None;
                                 self.update_output_volume_slider(x);
                             }
+                            Some(render::quick_settings::ControlAction::SetSinkVolumePercent {
+                                sink_name,
+                                ..
+                            }) => {
+                                self.sink_volume_slider_dragging = Some(sink_name);
+                                self.last_sink_volume_slider_percent = None;
+                                self.update_sink_volume_slider(x);
+                            }
                             Some(render::quick_settings::ControlAction::SetBrightnessPercent(
                                 _,
                             )) => {
@@ -2099,6 +2063,11 @@ impl PointerHandler for VantaShell {
                     }
                     PointerEventKind::Motion { .. } if self.output_volume_slider_dragging => {
                         self.update_output_volume_slider(x);
+                    }
+                    PointerEventKind::Motion { .. }
+                        if self.sink_volume_slider_dragging.is_some() =>
+                    {
+                        self.update_sink_volume_slider(x);
                     }
                     PointerEventKind::Motion { .. } if self.brightness_slider_dragging => {
                         self.update_brightness_slider(x);
@@ -2128,6 +2097,8 @@ impl PointerHandler for VantaShell {
                 self.last_volume_slider_percent = None;
                 self.output_volume_slider_dragging = false;
                 self.last_output_volume_slider_percent = None;
+                self.sink_volume_slider_dragging = None;
+                self.last_sink_volume_slider_percent = None;
                 self.brightness_slider_dragging = false;
                 self.last_brightness_slider_percent = None;
             }
@@ -2256,8 +2227,6 @@ impl PointerHandler for VantaShell {
                     self.workspace_count,
                     self.quick_settings_expanded,
                     &self.control_state,
-                    self.quick_settings_workspaces_hovered,
-                    self.quick_settings_add_workspace_hovered,
                 );
 
                 if matches!(
@@ -2267,7 +2236,6 @@ impl PointerHandler for VantaShell {
                             | render::quick_settings::ControlAction::SwitchWorkspace(_)
                             | render::quick_settings::ControlAction::OpenWifiDetails
                             | render::quick_settings::ControlAction::OpenBluetoothDetails
-                            | render::quick_settings::ControlAction::OpenSound
                             | render::quick_settings::ControlAction::OpenBrightness
                             | render::quick_settings::ControlAction::OpenAppearance
                             | render::quick_settings::ControlAction::OpenKeyboardBacklight

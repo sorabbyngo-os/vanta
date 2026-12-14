@@ -17,6 +17,8 @@ impl ControlBackend {
         let audio_snapshot = AudioSnapshot {
             master_percent: audio.master_percent(),
             output: None,
+            outputs: Vec::new(),
+            inputs: Vec::new(),
             active_streams: audio.stream_count(),
         };
 
@@ -106,8 +108,26 @@ impl ControlBackend {
                 self.finish_audio_mutation(result)
             }
 
+            ControlRequest::SetSinkVolumePercent { sink_name, percent } => {
+                let result = self.audio.set_sink_percent(&sink_name, percent);
+                self.finish_audio_mutation(result)
+            }
+
             ControlRequest::SetOutputMuted { muted } => {
                 let result = self.audio.set_output_muted(muted);
+                self.finish_audio_mutation(result)
+            }
+
+            ControlRequest::SetSourceVolumePercent {
+                source_name,
+                percent,
+            } => {
+                let result = self.audio.set_source_percent(&source_name, percent);
+                self.finish_audio_mutation(result)
+            }
+
+            ControlRequest::SetSourceMuted { source_name, muted } => {
+                let result = self.audio.set_source_muted(&source_name, muted);
                 self.finish_audio_mutation(result)
             }
         }
@@ -142,9 +162,21 @@ impl ControlBackend {
             errors.push(format!("stream refresh: {error}"));
         }
 
-        match self.audio.read_output() {
-            Ok(output) => self.audio_snapshot.output = output,
+        match self.audio.read_outputs() {
+            Ok(outputs) => {
+                let default_name = self.audio.default_sink_name().ok();
+                self.audio_snapshot.output = outputs
+                    .iter()
+                    .find(|sink| Some(sink.name.as_str()) == default_name.as_deref())
+                    .cloned();
+                self.audio_snapshot.outputs = outputs;
+            }
             Err(error) => errors.push(format!("output refresh: {error}")),
+        }
+
+        match self.audio.read_inputs() {
+            Ok(inputs) => self.audio_snapshot.inputs = inputs,
+            Err(error) => errors.push(format!("input refresh: {error}")),
         }
 
         self.audio_snapshot.master_percent = self.audio.master_percent();

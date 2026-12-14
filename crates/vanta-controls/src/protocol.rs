@@ -64,7 +64,10 @@ pub enum ControlRequest {
     SetBluetoothEnabled { enabled: bool },
     SetMasterVolumePercent { percent: u32 },
     SetOutputVolumePercent { percent: u32 },
+    SetSinkVolumePercent { sink_name: String, percent: u32 },
     SetOutputMuted { muted: bool },
+    SetSourceVolumePercent { source_name: String, percent: u32 },
+    SetSourceMuted { source_name: String, muted: bool },
     SetBrightnessPercent { percent: u32 },
     SetKeyboardBacklight { level: u32 },
     RefreshConnectivity,
@@ -94,15 +97,36 @@ impl ControlRequestEnvelope {
             return Err("client_id contains unsupported characters".to_owned());
         }
 
-        match self.request {
+        match &self.request {
             ControlRequest::SetMasterVolumePercent { percent }
             | ControlRequest::SetBrightnessPercent { percent }
-                if percent > 100 =>
+                if *percent > 100 =>
             {
                 Err("percentage must be between 0 and 100".to_owned())
             }
-            ControlRequest::SetOutputVolumePercent { percent } if percent > 150 => {
+            ControlRequest::SetOutputVolumePercent { percent } if *percent > 150 => {
                 Err("output volume must be between 0 and 150".to_owned())
+            }
+            ControlRequest::SetSinkVolumePercent { sink_name, .. }
+                if sink_name.is_empty()
+                    || sink_name.len() > 256
+                    || sink_name.chars().any(char::is_control) =>
+            {
+                Err("invalid output sink name".to_owned())
+            }
+            ControlRequest::SetSinkVolumePercent { percent, .. } if *percent > 150 => {
+                Err("output volume must be between 0 and 150".to_owned())
+            }
+            ControlRequest::SetSourceVolumePercent { source_name, .. }
+            | ControlRequest::SetSourceMuted { source_name, .. }
+                if source_name.is_empty()
+                    || source_name.len() > 256
+                    || source_name.chars().any(char::is_control) =>
+            {
+                Err("invalid input source name".to_owned())
+            }
+            ControlRequest::SetSourceVolumePercent { percent, .. } if *percent > 150 => {
+                Err("input volume must be between 0 and 150".to_owned())
             }
             _ => Ok(()),
         }
@@ -196,6 +220,30 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn rejects_invalid_input_source_requests() {
+        assert!(envelope(ControlRequest::SetSourceVolumePercent {
+            source_name: "mic".to_owned(),
+            percent: 151,
+        })
+        .validate()
+        .is_err());
+
+        assert!(envelope(ControlRequest::SetSourceVolumePercent {
+            source_name: String::new(),
+            percent: 50,
+        })
+        .validate()
+        .is_err());
+
+        assert!(envelope(ControlRequest::SetSourceMuted {
+            source_name: "bad\nsource".to_owned(),
+            muted: true,
+        })
+        .validate()
+        .is_err());
     }
 
     #[test]
