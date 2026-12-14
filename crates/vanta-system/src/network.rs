@@ -1305,7 +1305,18 @@ pub(crate) async fn set_wifi_enabled(connection: &Connection, enabled: bool) -> 
         .await
         .map_err(|error| format!("Could not change Wi-Fi state: {error}"))?;
 
-    Ok(())
+    for _ in 0..40 {
+        let current: bool = property(&manager, "WirelessEnabled").await?;
+        if current == enabled {
+            return Ok(());
+        }
+        futures_timer::Delay::new(std::time::Duration::from_millis(250)).await;
+    }
+
+    Err(format!(
+        "NetworkManager did not turn Wi-Fi {} within 10 seconds.",
+        if enabled { "on" } else { "off" }
+    ))
 }
 
 /// Connect to a hidden Wi-Fi network using NetworkManager.
@@ -1424,7 +1435,9 @@ pub(crate) async fn start_wifi_hotspot(
     if !(8..=63).contains(&password.len())
         && !(password.len() == 64 && password.bytes().all(|byte| byte.is_ascii_hexdigit()))
     {
-        return Err("Hotspot password must contain 8–63 characters or 64 hexadecimal digits.".into());
+        return Err(
+            "Hotspot password must contain 8–63 characters or 64 hexadecimal digits.".into(),
+        );
     }
 
     let device = OwnedObjectPath::try_from(device_path)
@@ -1510,24 +1523,139 @@ pub(crate) async fn start_wifi_hotspot(
     Ok(active_connection.to_string())
 }
 
+/// Find the active NetworkManager connection configured as a Wi-Fi access point.
+pub(crate) async fn active_wifi_hotspot_path(
+    connection: &Connection,
+) -> Result<Option<String>, String> {
+    let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
+        .await
+        .map_err(|error| format!("NetworkManager proxy: {error}"))?;
+
+    let active_paths: Vec<OwnedObjectPath> = property(&manager, "ActiveConnections").await?;
+
+    for active_path in active_paths {
+        let active_proxy = Proxy::new(
+            connection,
+            NM_BUS,
+            active_path.as_str(),
+            "org.freedesktop.NetworkManager.Connection.Active",
+        )
+        .await
+        .map_err(|error| {
+            format!(
+                "Could not inspect active connection {}: {error}",
+                active_path
+            )
+        })?;
+
+        let connection_type: String = property(&active_proxy, "Type").await.map_err(|error| {
+            format!(
+                "Could not read type of active connection {}: {error}",
+                active_path
+            )
+        })?;
+
+        if connection_type != "802-11-wireless" {
+            continue;
+        }
+
+        let profile_path: OwnedObjectPath =
+            property(&active_proxy, "Connection")
+                .await
+                .map_err(|error| {
+                    format!(
+                        "Could not read profile for active Wi-Fi connection {}: {error}",
+                        active_path
+                    )
+                })?;
+
+        if profile_path.as_str() == "/" {
+            return Err(format!(
+                "Active Wi-Fi connection {} has no settings profile.",
+                active_path
+            ));
+        }
+
+        let profile_proxy = Proxy::new(
+            connection,
+            NM_BUS,
+            profile_path.as_str(),
+            "org.freedesktop.NetworkManager.Settings.Connection",
+        )
+        .await
+        .map_err(|error| format!("Could not inspect Wi-Fi profile {}: {error}", profile_path))?;
+
+        let settings: HashMap<String, HashMap<String, OwnedVariant>> = profile_proxy
+            .call("GetSettings", &())
+            .await
+            .map_err(|error| format!("Could not read Wi-Fi profile {}: {error}", profile_path))?;
+
+        let wireless_settings = settings
+            .get("802-11-wireless")
+            .ok_or_else(|| format!("Wi-Fi profile {} has no wireless settings.", profile_path))?;
+
+        let mode = match wireless_settings.get("mode") {
+            Some(value) => String::try_from(value.clone()).map_err(|error| {
+                format!("Invalid Wi-Fi mode in profile {}: {error}", profile_path)
+            })?,
+            None => "infrastructure".to_owned(),
+        };
+
+        if mode == "ap" {
+            return Ok(Some(active_path.to_string()));
+        }
+    }
+
+    Ok(None)
+}
+
 /// Stop a hotspot using its NetworkManager active-connection path.
 pub(crate) async fn stop_wifi_hotspot(
     connection: &Connection,
     active_connection_path: &str,
 ) -> Result<(), String> {
-    let active_connection = OwnedObjectPath::try_from(active_connection_path)
+    let mut active_connection = OwnedObjectPath::try_from(active_connection_path)
         .map_err(|error| format!("Invalid active connection path: {error}"))?;
 
     let manager = Proxy::new(connection, NM_BUS, NM_PATH, NM_INTERFACE)
         .await
         .map_err(|error| format!("NetworkManager proxy: {error}"))?;
 
+    let active_paths: Vec<OwnedObjectPath> = property(&manager, "ActiveConnections").await?;
+
+    if !active_paths.iter().any(|path| path == &active_connection) {
+        match active_wifi_hotspot_path(connection).await? {
+            Some(current_path) => {
+                active_connection = OwnedObjectPath::try_from(current_path.as_str())
+                    .map_err(|error| format!("Invalid active hotspot path: {error}"))?;
+            }
+            None => return Ok(()),
+        }
+    }
+
     manager
-        .call::<_, _, ()>("DeactivateConnection", &(active_connection,))
+        .call::<_, _, ()>("DeactivateConnection", &(active_connection.clone()))
         .await
         .map_err(|error| format!("Could not stop Wi-Fi hotspot: {error}"))?;
 
-    Ok(())
+    for _ in 0..40 {
+        let active_paths: Vec<OwnedObjectPath> = property(&manager, "ActiveConnections").await?;
+
+        if !active_paths.iter().any(|path| path == &active_connection) {
+            match active_wifi_hotspot_path(connection).await? {
+                None => return Ok(()),
+                Some(remaining_path) => {
+                    return Err(format!(
+                        "The requested hotspot stopped, but another hotspot remains active: {remaining_path}"
+                    ));
+                }
+            }
+        }
+
+        futures_timer::Delay::new(std::time::Duration::from_millis(250)).await;
+    }
+
+    Err("NetworkManager did not stop the Wi-Fi hotspot within 10 seconds.".into())
 }
 
 /// A saved Wi-Fi profile, without retrieving or exposing its credentials.

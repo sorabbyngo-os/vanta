@@ -130,6 +130,32 @@ async fn read_device(
     })
 }
 
+/// Enable or disable a specific BlueZ Bluetooth adapter.
+pub(crate) async fn set_adapter_power(
+    connection: &Connection,
+    adapter_path: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let adapter_path = OwnedObjectPath::try_from(adapter_path.to_string())
+        .map_err(|error| format!("Invalid Bluetooth adapter path: {error}"))?;
+
+    let adapter = Proxy::new(
+        connection,
+        BLUEZ_BUS,
+        adapter_path.as_str(),
+        ADAPTER_INTERFACE,
+    )
+    .await
+    .map_err(|error| format!("Bluetooth adapter proxy: {error}"))?;
+
+    adapter
+        .set_property("Powered", enabled)
+        .await
+        .map_err(|error| format!("Could not change Bluetooth power state: {error}"))?;
+
+    Ok(())
+}
+
 pub(crate) async fn read_bluetooth_snapshot(
     connection: &Connection,
 ) -> Result<BluetoothSnapshot, String> {

@@ -8,8 +8,8 @@ use std::{
 
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, CheckButton, DrawingArea, Entry, Frame, Label, Orientation,
-    PasswordEntry, ResponseType, ScrolledWindow, Separator, Spinner,
+    Box as GtkBox, Button, DrawingArea, Entry, Frame, Label, Orientation, PasswordEntry,
+    ResponseType, ScrolledWindow, Separator, Spinner, Switch,
 };
 use vanta_system::{
     network::{NetworkDeviceType, SavedWifiNetwork, WifiAccessPoint},
@@ -25,6 +25,11 @@ enum NetworkCommand {
         password: String,
     },
     StopHotspot,
+    ConfigureHotspot {
+        device_path: String,
+        ssid: String,
+        password: String,
+    },
     Scan(String),
     ConnectHidden {
         device_path: String,
@@ -53,6 +58,7 @@ struct NetworkPageData {
     wifi_enabled: bool,
     airplane_mode_enabled: bool,
     hotspot_enabled: bool,
+    hotspot_credentials: Option<(String, String)>,
     wifi_hardware_enabled: Option<bool>,
     wifi_device_path: Option<String>,
     access_points: Vec<WifiAccessPoint>,
@@ -68,7 +74,7 @@ fn security_text(ap: &WifiAccessPoint) -> &'static str {
     }
 }
 
-fn read_page_data(bus: &SystemBus) -> Result<NetworkPageData, String> {
+fn read_page_data(bus: &SystemBus, airplane_mode_enabled: bool) -> Result<NetworkPageData, String> {
     let snapshot = bus.network_snapshot()?;
     let mut access_points = Vec::new();
     let mut scan_status = None;
@@ -92,13 +98,6 @@ fn read_page_data(bus: &SystemBus) -> Result<NetworkPageData, String> {
             .cmp(&a.signal_strength.unwrap_or(0))
     });
 
-    let bluetooth_snapshot = bus.bluetooth_snapshot().ok();
-    let airplane_mode_enabled = bluetooth_snapshot.as_ref().is_some_and(|bluetooth| {
-        !snapshot.wifi_enabled
-            && !snapshot.wwan_enabled
-            && bluetooth.adapters.iter().all(|adapter| !adapter.powered)
-    });
-
     let feedback = scan_status;
 
     Ok(NetworkPageData {
@@ -106,6 +105,7 @@ fn read_page_data(bus: &SystemBus) -> Result<NetworkPageData, String> {
         wifi_enabled: snapshot.wifi_enabled,
         airplane_mode_enabled,
         hotspot_enabled: false,
+        hotspot_credentials: None,
         wifi_hardware_enabled: snapshot.wifi_hardware_enabled,
         wifi_device_path,
         access_points,
@@ -138,96 +138,179 @@ fn start_network_worker() -> (
             let mut saved_radio_states: Option<SavedRadioStates> = None;
             let mut saved_networks: Vec<SavedWifiNetwork> = Vec::new();
             let mut active_hotspot: Option<String> = None;
+            let mut active_hotspot_credentials: Option<(String, String)> = None;
 
             loop {
                 match command_receiver.recv_timeout(Duration::from_secs(4)) {
                     Ok(NetworkCommand::SetWifi(enabled)) => {
-                        command_error = bus
-                            .set_wifi_enabled(enabled)
-                            .err()
-                            .map(|error| format!("Could not change Wi-Fi state: {error}"));
-                    }
-                    Ok(NetworkCommand::SetAirplaneMode(true)) => {
-                        if let Some(path) = active_hotspot.clone() {
-                            match bus.stop_wifi_hotspot(&path) {
-                                Ok(()) => active_hotspot = None,
+                        if enabled {
+                            command_error = bus
+                                .set_wifi_enabled(true)
+                                .err()
+                                .map(|error| format!("Could not enable Wi-Fi: {error}"));
+                        } else {
+                            let hotspot_path = match active_hotspot.clone() {
+                                Some(path) => Ok(Some(path)),
+                                None => bus.active_wifi_hotspot(),
+                            };
+
+                            match hotspot_path {
                                 Err(error) => {
                                     command_error = Some(format!(
-                                        "Could not stop Wi-Fi hotspot before Airplane Mode: {error}"
+                                        "Could not verify hotspot state; Wi-Fi was left enabled: {error}"
                                     ));
+                                }
+                                Ok(Some(path)) => {
+                                    match bus.stop_wifi_hotspot(&path) {
+                                        Ok(()) => {
+                                            active_hotspot = None;
+                                            active_hotspot_credentials = None;
+                                            command_error = bus
+                                                .set_wifi_enabled(false)
+                                                .err()
+                                                .map(|error| format!(
+                                                    "Hotspot stopped, but Wi-Fi could not be disabled: {error}"
+                                                ));
+                                        }
+                                        Err(error) => {
+                                            command_error = Some(format!(
+                                                "Could not stop Wi-Fi hotspot; Wi-Fi was left enabled: {error}"
+                                            ));
+                                        }
+                                    }
+                                }
+                                Ok(None) => {
+                                    active_hotspot = None;
+                                    active_hotspot_credentials = None;
+                                    command_error = bus
+                                        .set_wifi_enabled(false)
+                                        .err()
+                                        .map(|error| format!("Could not disable Wi-Fi: {error}"));
                                 }
                             }
                         }
+                    }
+                    Ok(NetworkCommand::SetAirplaneMode(true)) => {
                         if saved_radio_states.is_some() {
                             command_error = Some("Airplane Mode is already active.".to_string());
                         } else {
-                            match bus.network_snapshot() {
-                                Ok(network) => {
-                                    let bluetooth = bus.bluetooth_snapshot();
-                                    let (adapters, bluetooth_available) = match bluetooth {
-                                        Ok(snapshot) => (
-                                            snapshot.adapters
+                            let hotspot_path = match active_hotspot.clone() {
+                                Some(path) => Ok(Some(path)),
+                                None => bus.active_wifi_hotspot(),
+                            };
+
+                            let mut may_enable_airplane_mode = true;
+                            match hotspot_path {
+                                Err(error) => {
+                                    may_enable_airplane_mode = false;
+                                    command_error = Some(format!(
+                                        "Could not verify hotspot state; Airplane Mode was not applied: {error}"
+                                    ));
+                                }
+                                Ok(Some(path)) => match bus.stop_wifi_hotspot(&path) {
+                                    Ok(()) => {
+                                        active_hotspot = None;
+                                        active_hotspot_credentials = None;
+                                    },
+                                    Err(error) => {
+                                        may_enable_airplane_mode = false;
+                                        command_error = Some(format!(
+                                            "Could not stop Wi-Fi hotspot; Airplane Mode was not applied: {error}"
+                                        ));
+                                    }
+                                },
+                                Ok(None) => {
+                                    active_hotspot = None;
+                                    active_hotspot_credentials = None;
+                                },
+                            }
+
+                            if may_enable_airplane_mode {
+                                match (bus.network_snapshot(), bus.bluetooth_snapshot()) {
+                                    (Ok(network), Ok(bluetooth)) => {
+                                        let saved = SavedRadioStates {
+                                            wifi_enabled: network.wifi_enabled,
+                                            wwan_enabled: network.wwan_enabled,
+                                            bluetooth_adapters: bluetooth.adapters
                                                 .iter()
                                                 .map(|adapter| (
                                                     adapter.object_path.clone(),
                                                     adapter.powered,
                                                 ))
-                                                .collect::<Vec<_>>(),
-                                            true,
-                                        ),
-                                        Err(_) => (Vec::new(), false),
-                                    };
+                                                .collect(),
+                                            bluetooth_available: true,
+                                        };
 
-                                    saved_radio_states = Some(SavedRadioStates {
-                                        wifi_enabled: network.wifi_enabled,
-                                        wwan_enabled: network.wwan_enabled,
-                                        bluetooth_adapters: adapters.clone(),
-                                        bluetooth_available,
-                                    });
+                                        let mut errors = Vec::new();
 
-                                    let mut errors = Vec::new();
+                                        if let Err(error) = bus.set_wifi_enabled(false) {
+                                            errors.push(format!("Wi-Fi: {error}"));
+                                        }
+                                        if let Err(error) = bus.set_wwan_enabled(false) {
+                                            errors.push(format!("Mobile broadband: {error}"));
+                                        }
+                                        for (path, powered) in &saved.bluetooth_adapters {
+                                            if *powered {
+                                                if let Err(error) =
+                                                    bus.set_bluetooth_adapter_power(path, false)
+                                                {
+                                                    errors.push(format!("Bluetooth: {error}"));
+                                                }
+                                            }
+                                        }
 
-                                    if let Err(error) = bus.set_wifi_enabled(false) {
-                                        errors.push(format!("Wi-Fi: {error}"));
-                                    }
-                                    if let Err(error) = bus.set_wwan_enabled(false) {
-                                        errors.push(format!("Mobile broadband: {error}"));
-                                    }
-                                    for (path, powered) in &adapters {
-                                        if *powered {
-                                            if let Err(error) =
-                                                bus.set_bluetooth_adapter_power(path, false)
-                                            {
-                                                errors.push(format!("Bluetooth: {error}"));
+                                        if errors.is_empty() {
+                                            saved_radio_states = Some(saved);
+                                            command_error = None;
+                                        } else {
+                                            let mut rollback_errors = Vec::new();
+
+                                            if let Err(error) = bus.set_wifi_enabled(saved.wifi_enabled) {
+                                                rollback_errors.push(format!("Wi-Fi: {error}"));
+                                            }
+                                            if let Err(error) = bus.set_wwan_enabled(saved.wwan_enabled) {
+                                                rollback_errors.push(format!("Mobile broadband: {error}"));
+                                            }
+                                            for (path, powered) in &saved.bluetooth_adapters {
+                                                if let Err(error) =
+                                                    bus.set_bluetooth_adapter_power(path, *powered)
+                                                {
+                                                    rollback_errors.push(format!("Bluetooth: {error}"));
+                                                }
+                                            }
+
+                                            if rollback_errors.is_empty() {
+                                                saved_radio_states = None;
+                                                command_error = Some(format!(
+                                                    "Airplane Mode could not be enabled; the original radio states were restored: {}",
+                                                    errors.join("; ")
+                                                ));
+                                            } else {
+                                                saved_radio_states = Some(saved);
+                                                command_error = Some(format!(
+                                                    "Airplane Mode was only partially applied, and restoring the original radio states also failed. Turn Airplane Mode off to retry restoration. Disable errors: {}. Restore errors: {}",
+                                                    errors.join("; "),
+                                                    rollback_errors.join("; ")
+                                                ));
                                             }
                                         }
                                     }
-                                    if !bluetooth_available {
-                                        errors.push(
-                                            "Bluetooth could not be checked or disabled."
-                                                .to_string(),
-                                        );
+                                    (Err(error), _) => {
+                                        command_error = Some(format!(
+                                            "Could not read network radio states; Airplane Mode was not applied: {error}"
+                                        ));
                                     }
-
-                                    command_error = if errors.is_empty() {
-                                        None
-                                    } else {
-                                        Some(format!(
-                                            "Airplane Mode was applied with issues: {}",
-                                            errors.join("; ")
-                                        ))
-                                    };
-                                }
-                                Err(error) => {
-                                    command_error = Some(format!(
-                                        "Could not read radio states before enabling Airplane Mode: {error}"
-                                    ));
+                                    (_, Err(error)) => {
+                                        command_error = Some(format!(
+                                            "Could not inspect Bluetooth; Airplane Mode was not applied: {error}"
+                                        ));
+                                    }
                                 }
                             }
                         }
                     }
                     Ok(NetworkCommand::SetAirplaneMode(false)) => {
-                        if let Some(saved) = saved_radio_states.take() {
+                        if let Some(saved) = saved_radio_states.as_ref() {
                             let mut errors = Vec::new();
 
                             if let Err(error) = bus.set_wifi_enabled(saved.wifi_enabled) {
@@ -243,21 +326,23 @@ fn start_network_worker() -> (
                                     errors.push(format!("Bluetooth: {error}"));
                                 }
                             }
-                            if !saved.bluetooth_available {
-                                errors.push(
-                                    "Bluetooth was unavailable when Airplane Mode was enabled; its previous state could not be saved."
-                                        .to_string(),
-                                );
-                            }
 
-                            command_error = if errors.is_empty() {
-                                None
+                            if errors.is_empty() {
+                                let bluetooth_available = saved.bluetooth_available;
+                                saved_radio_states = None;
+                                command_error = if bluetooth_available {
+                                    None
+                                } else {
+                                    Some(
+                                        "Wi-Fi and mobile broadband were restored, but Bluetooth was unavailable when Airplane Mode was enabled, so its previous state could not be restored.".to_string(),
+                                    )
+                                };
                             } else {
-                                Some(format!(
-                                    "Some radio states could not be restored: {}",
+                                command_error = Some(format!(
+                                    "Some radio states could not be restored; Airplane Mode remains active so you can retry: {}",
                                     errors.join("; ")
-                                ))
-                            };
+                                ));
+                            }
                         } else {
                             command_error = Some(
                                 "No saved radio states are available to restore. Toggle Airplane Mode off and on again to establish a saved state."
@@ -270,30 +355,123 @@ fn start_network_worker() -> (
                         ssid,
                         password,
                     }) => {
-                        if active_hotspot.is_some() {
-                            command_error = Some("A Wi-Fi hotspot is already active.".to_string());
-                        } else {
-                            match bus.start_wifi_hotspot(&device_path, &ssid, &password) {
+                        match bus.active_wifi_hotspot() {
+                            Err(error) => {
+                                command_error = Some(format!(
+                                    "Could not verify existing hotspot state: {error}"
+                                ));
+                            }
+                            Ok(Some(path)) => {
+                                active_hotspot = Some(path);
+                                command_error = Some(
+                                    "A Wi-Fi hotspot is already active.".to_string()
+                                );
+                            }
+                            Ok(None) => match bus.start_wifi_hotspot(&device_path, &ssid, &password) {
                                 Ok(path) => {
                                     active_hotspot = Some(path);
+                                    active_hotspot_credentials = Some((ssid, password));
                                     command_error = None;
                                 }
                                 Err(error) => {
-                                    command_error = Some(format!("Could not start Wi-Fi hotspot: {error}"));
+                                    command_error = Some(format!(
+                                        "Could not start Wi-Fi hotspot: {error}"
+                                    ));
                                 }
-                            }
+                            },
                         }
                     }
-                    Ok(NetworkCommand::StopHotspot) => {
-                        command_error = match active_hotspot.as_deref() {
-                            Some(path) => match bus.stop_wifi_hotspot(path) {
+                    Ok(NetworkCommand::ConfigureHotspot {
+                        device_path,
+                        ssid,
+                        password,
+                    }) => {
+                        let previous_credentials = active_hotspot_credentials.clone();
+                        let hotspot_path = match active_hotspot.clone() {
+                            Some(path) => Ok(Some(path)),
+                            None => bus.active_wifi_hotspot(),
+                        };
+
+                        command_error = match hotspot_path {
+                            Err(error) => Some(format!(
+                                "Could not verify the active hotspot before reconfiguration: {error}"
+                            )),
+                            Ok(None) => Some(
+                                "There is no active hotspot to reconfigure.".to_string()
+                            ),
+                            Ok(Some(path)) => match bus.stop_wifi_hotspot(&path) {
+                                Err(error) => Some(format!(
+                                    "Could not stop the existing hotspot; its settings were unchanged: {error}"
+                                )),
                                 Ok(()) => {
                                     active_hotspot = None;
+                                    active_hotspot_credentials = None;
+
+                                    match bus.start_wifi_hotspot(&device_path, &ssid, &password) {
+                                        Ok(new_path) => {
+                                            active_hotspot = Some(new_path);
+                                            active_hotspot_credentials = Some((ssid, password));
+                                            None
+                                        }
+                                        Err(start_error) => {
+                                            match previous_credentials {
+                                                Some((old_ssid, old_password)) => {
+                                                    match bus.start_wifi_hotspot(
+                                                        &device_path,
+                                                        &old_ssid,
+                                                        &old_password,
+                                                    ) {
+                                                        Ok(restored_path) => {
+                                                            active_hotspot = Some(restored_path);
+                                                            active_hotspot_credentials = Some((
+                                                                old_ssid,
+                                                                old_password,
+                                                            ));
+                                                            Some(format!(
+                                                                "Could not apply the new hotspot settings: {start_error}. The previous hotspot was restored."
+                                                            ))
+                                                        }
+                                                        Err(restore_error) => Some(format!(
+                                                            "Could not apply the new hotspot settings: {start_error}. Restoring the previous hotspot also failed: {restore_error}"
+                                                        )),
+                                                    }
+                                                }
+                                                None => Some(format!(
+                                                    "Could not apply the new hotspot settings: {start_error}. The previous hotspot credentials were unavailable, so it remains stopped."
+                                                )),
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        };
+                    }
+                    Ok(NetworkCommand::StopHotspot) => {
+                        let hotspot_path = match active_hotspot.clone() {
+                            Some(path) => Ok(Some(path)),
+                            None => bus.active_wifi_hotspot(),
+                        };
+
+                        command_error = match hotspot_path {
+                            Err(error) => Some(format!(
+                                "Could not verify hotspot state: {error}"
+                            )),
+                            Ok(None) => {
+                                active_hotspot = None;
+                                active_hotspot_credentials = None;
+                                None
+                            }
+                            Ok(Some(path)) => match bus.stop_wifi_hotspot(&path) {
+                                Ok(()) => {
+                                    active_hotspot = None;
+                                    active_hotspot_credentials = None;
                                     None
                                 }
-                                Err(error) => Some(format!("Could not stop Wi-Fi hotspot: {error}")),
+                                Err(error) => {
+                                    active_hotspot = Some(path);
+                                    Some(format!("Could not stop Wi-Fi hotspot: {error}"))
+                                }
                             },
-                            None => None,
                         };
                     }
                     Ok(NetworkCommand::Scan(path)) => {
@@ -358,10 +536,27 @@ fn start_network_worker() -> (
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
 
-                let mut result = read_page_data(&bus);
+                let mut result = read_page_data(&bus, saved_radio_states.is_some());
                 if let Ok(data) = &mut result {
                     data.saved_networks = saved_networks.clone();
-                    data.hotspot_enabled = active_hotspot.is_some();
+                    match bus.active_wifi_hotspot() {
+                        Ok(Some(path)) => {
+                            active_hotspot = Some(path);
+                            data.hotspot_enabled = true;
+                        }
+                        Ok(None) => {
+                            active_hotspot = None;
+                            data.hotspot_enabled = false;
+                        }
+                        Err(_) => {
+                            data.hotspot_enabled = active_hotspot.is_some();
+                        }
+                    }
+                    data.hotspot_credentials = if active_hotspot.is_some() {
+                        active_hotspot_credentials.clone()
+                    } else {
+                        None
+                    };
                     if let Some(error) = command_error.take() {
                         data.feedback = Some(match data.feedback.take() {
                             Some(existing) => format!("{existing}\n{error}"),
@@ -583,7 +778,11 @@ fn append_saved_wifi_rows(
         name.set_wrap(true);
         name.add_css_class("card-title");
 
-        let security = if network.secured { "Secured" } else { "Open network" };
+        let security = if network.secured {
+            "Secured"
+        } else {
+            "Open network"
+        };
         let description = Label::new(Some(security));
         description.set_xalign(0.0);
         description.add_css_class("card-description");
@@ -604,10 +803,13 @@ fn append_saved_wifi_rows(
                 return;
             };
 
-            if connect_sender.send(NetworkCommand::ConnectSaved {
-                profile_path: profile_path.clone(),
-                device_path,
-            }).is_ok() {
+            if connect_sender
+                .send(NetworkCommand::ConnectSaved {
+                    profile_path: profile_path.clone(),
+                    device_path,
+                })
+                .is_ok()
+            {
                 connect_status.set_text("Connecting to saved Wi-Fi network…");
             } else {
                 connect_status.set_text("Could not submit the connection request.");
@@ -620,9 +822,12 @@ fn append_saved_wifi_rows(
         let forget_sender = sender.clone();
         let forget_status = status.clone();
         forget.connect_clicked(move |_| {
-            if forget_sender.send(NetworkCommand::ForgetSaved {
-                profile_path: profile_path.clone(),
-            }).is_ok() {
+            if forget_sender
+                .send(NetworkCommand::ForgetSaved {
+                    profile_path: profile_path.clone(),
+                })
+                .is_ok()
+            {
                 forget_status.set_text("Removing saved Wi-Fi network…");
             } else {
                 forget_status.set_text("Could not submit the forget request.");
@@ -646,14 +851,38 @@ pub fn make_network_page() -> GtkBox {
 
     page.append(&title);
 
-    let controls = GtkBox::new(Orientation::Horizontal, 12);
+    let controls = GtkBox::new(Orientation::Horizontal, 18);
     controls.set_homogeneous(false);
-    let wifi_toggle = CheckButton::with_label("Wi-Fi");
-    let airplane_toggle = CheckButton::with_label("Airplane Mode");
-    let hotspot_toggle = CheckButton::with_label("Wi-Fi Hotspot");
-    controls.append(&wifi_toggle);
-    controls.append(&airplane_toggle);
-    controls.append(&hotspot_toggle);
+
+    let wifi_control = GtkBox::new(Orientation::Horizontal, 8);
+    let wifi_label = Label::new(Some("Wi-Fi"));
+    let wifi_toggle = Switch::new();
+    wifi_toggle.set_valign(gtk4::Align::Center);
+    wifi_control.append(&wifi_label);
+    wifi_control.append(&wifi_toggle);
+    controls.append(&wifi_control);
+
+    let airplane_control = GtkBox::new(Orientation::Horizontal, 8);
+    let airplane_label = Label::new(Some("Airplane Mode"));
+    let airplane_toggle = Switch::new();
+    airplane_toggle.set_valign(gtk4::Align::Center);
+    airplane_control.append(&airplane_label);
+    airplane_control.append(&airplane_toggle);
+    controls.append(&airplane_control);
+
+    let hotspot_control = GtkBox::new(Orientation::Horizontal, 8);
+    let hotspot_label = Label::new(Some("Wi-Fi Hotspot"));
+    let hotspot_toggle = Switch::new();
+    hotspot_toggle.set_valign(gtk4::Align::Center);
+    hotspot_control.append(&hotspot_label);
+    hotspot_control.append(&hotspot_toggle);
+    controls.append(&hotspot_control);
+
+    let configure_hotspot_button = Button::with_label("Configure Hotspot");
+    controls.append(&configure_hotspot_button);
+
+    let show_hotspot_qr_button = Button::with_label("Show QR Code");
+    controls.append(&show_hotspot_qr_button);
 
     let saved_networks_button = Button::with_label("Saved Networks");
     controls.append(&saved_networks_button);
@@ -701,54 +930,95 @@ pub fn make_network_page() -> GtkBox {
 
     let updating_controls = Rc::new(Cell::new(false));
     let wifi_device_path = Rc::new(RefCell::new(None::<String>));
+    let hotspot_credentials = Rc::new(RefCell::new(None::<(String, String)>));
 
-    wifi_toggle.connect_toggled({
+    wifi_toggle.connect_state_set({
         let sender = command_sender.clone();
         let updating = Rc::clone(&updating_controls);
-        move |toggle| {
+        move |_, enabled| {
             if !updating.get() {
-                let _ = sender.send(NetworkCommand::SetWifi(toggle.is_active()));
+                let _ = sender.send(NetworkCommand::SetWifi(enabled));
             }
+            gtk4::glib::Propagation::Stop
         }
     });
 
-    airplane_toggle.connect_toggled({
+    airplane_toggle.connect_state_set({
         let sender = command_sender.clone();
         let updating = Rc::clone(&updating_controls);
-        move |toggle| {
-            if !updating.get() {
-                let _ = sender.send(NetworkCommand::SetAirplaneMode(toggle.is_active()));
+        move |_, enabled| {
+            if updating.get() {
+                return gtk4::glib::Propagation::Stop;
             }
+
+            if enabled {
+                let dialog = gtk4::Dialog::new();
+                dialog.set_title(Some("Enable Airplane Mode?"));
+                dialog.set_modal(true);
+                dialog.set_default_width(440);
+
+                let content = dialog.content_area();
+                content.set_spacing(10);
+                content.set_margin_top(16);
+                content.set_margin_bottom(16);
+                content.set_margin_start(16);
+                content.set_margin_end(16);
+
+                let warning = Label::new(Some(
+                    "Airplane Mode will turn off Wi-Fi, Bluetooth, and mobile broadband. \
+                    Wireless connections will be unavailable until you turn Airplane Mode off. \
+                    Do you want to continue?",
+                ));
+                warning.set_xalign(0.0);
+                warning.set_wrap(true);
+                content.append(&warning);
+
+                dialog.add_button("Cancel", ResponseType::Cancel);
+                dialog.add_button("Enable Airplane Mode", ResponseType::Accept);
+                dialog.set_default_response(ResponseType::Cancel);
+
+                let sender_for_response = sender.clone();
+                dialog.connect_response(move |dialog, response| {
+                    if response == ResponseType::Accept {
+                        let _ = sender_for_response.send(NetworkCommand::SetAirplaneMode(true));
+                    }
+                    dialog.close();
+                });
+
+                dialog.present();
+            } else {
+                let _ = sender.send(NetworkCommand::SetAirplaneMode(false));
+            }
+
+            gtk4::glib::Propagation::Stop
         }
     });
 
-    hotspot_toggle.connect_toggled({
+    hotspot_toggle.connect_state_set({
         let sender = command_sender.clone();
         let device_path = Rc::clone(&wifi_device_path);
         let updating = Rc::clone(&updating_controls);
         let status = scan_status.clone();
         let toggle = hotspot_toggle.clone();
 
-        move |control| {
+        move |_, enabled| {
             if updating.get() {
-                return;
+                return gtk4::glib::Propagation::Stop;
             }
 
-            if !control.is_active() {
+            if !enabled {
                 if sender.send(NetworkCommand::StopHotspot).is_err() {
                     status.set_text("Could not submit the hotspot stop request.");
                 } else {
                     status.set_text("Stopping Wi-Fi hotspot…");
                 }
-                return;
+                return gtk4::glib::Propagation::Stop;
             }
 
             let Some(device_path) = device_path.borrow().clone() else {
-                updating.set(true);
-                toggle.set_active(false);
-                updating.set(false);
+                toggle.set_state(false);
                 status.set_text("No Wi-Fi adapter is available for a hotspot.");
-                return;
+                return gtk4::glib::Propagation::Stop;
             };
 
             let dialog = gtk4::Dialog::new();
@@ -789,7 +1059,6 @@ pub fn make_network_page() -> GtkBox {
             let sender_for_response = sender.clone();
             let status_for_response = status.clone();
             let toggle_for_response = toggle.clone();
-            let updating_for_response = Rc::clone(&updating);
 
             dialog.connect_response(move |dialog, response| {
                 if response == ResponseType::Accept {
@@ -797,9 +1066,8 @@ pub fn make_network_page() -> GtkBox {
                     let password = password_entry.text().to_string();
 
                     if ssid.is_empty() || ssid.len() > 32 {
-                        status_for_response.set_text(
-                            "Enter a hotspot name between 1 and 32 bytes.",
-                        );
+                        status_for_response
+                            .set_text("Enter a hotspot name between 1 and 32 bytes.");
                         return;
                     }
 
@@ -814,14 +1082,15 @@ pub fn make_network_page() -> GtkBox {
                         return;
                     }
 
-                    if sender_for_response.send(NetworkCommand::StartHotspot {
-                        device_path: device_path.clone(),
-                        ssid,
-                        password,
-                    }).is_err() {
-                        updating_for_response.set(true);
-                        toggle_for_response.set_active(false);
-                        updating_for_response.set(false);
+                    if sender_for_response
+                        .send(NetworkCommand::StartHotspot {
+                            device_path: device_path.clone(),
+                            ssid,
+                            password,
+                        })
+                        .is_err()
+                    {
+                        toggle_for_response.set_state(false);
                         status_for_response.set_text(
                             "Could not submit the hotspot request: network worker unavailable.",
                         );
@@ -829,14 +1098,220 @@ pub fn make_network_page() -> GtkBox {
                         status_for_response.set_text("Starting Wi-Fi hotspot…");
                     }
                 } else {
-                    updating_for_response.set(true);
-                    toggle_for_response.set_active(false);
-                    updating_for_response.set(false);
+                    toggle_for_response.set_state(false);
                 }
 
                 dialog.close();
             });
 
+            dialog.present();
+            gtk4::glib::Propagation::Stop
+        }
+    });
+
+    configure_hotspot_button.connect_clicked({
+        let sender = command_sender.clone();
+        let device_path = Rc::clone(&wifi_device_path);
+        let credentials = Rc::clone(&hotspot_credentials);
+        let status = scan_status.clone();
+
+        move |_| {
+            let Some(device_path) = device_path.borrow().clone() else {
+                status.set_text("No Wi-Fi adapter is available to configure a hotspot.");
+                return;
+            };
+
+            let current = credentials.borrow().clone();
+            let dialog = gtk4::Dialog::new();
+            dialog.set_title(Some("Configure Wi-Fi Hotspot"));
+            dialog.set_modal(true);
+            dialog.set_default_width(420);
+
+            let content = dialog.content_area();
+            content.set_spacing(10);
+            content.set_margin_top(16);
+            content.set_margin_bottom(16);
+            content.set_margin_start(16);
+            content.set_margin_end(16);
+
+            let description = Label::new(Some(
+                "Change the hotspot name and password. Applying these settings will restart the hotspot.",
+            ));
+            description.set_xalign(0.0);
+            description.set_wrap(true);
+            content.append(&description);
+
+            let ssid_entry = Entry::new();
+            ssid_entry.set_placeholder_text(Some("Hotspot name (SSID)"));
+            ssid_entry.set_max_length(32);
+            ssid_entry.set_hexpand(true);
+            if let Some((ssid, _)) = &current {
+                ssid_entry.set_text(ssid);
+            }
+            content.append(&ssid_entry);
+
+            let password_entry = PasswordEntry::new();
+            password_entry.set_placeholder_text(Some("WPA password (8–63 characters)"));
+            password_entry.set_show_peek_icon(true);
+            password_entry.set_hexpand(true);
+            if let Some((_, password)) = &current {
+                password_entry.set_text(password);
+            }
+            content.append(&password_entry);
+
+            dialog.add_button("Cancel", ResponseType::Cancel);
+            dialog.add_button("Apply Changes", ResponseType::Accept);
+            dialog.set_default_response(ResponseType::Accept);
+
+            let sender_for_response = sender.clone();
+            let status_for_response = status.clone();
+            dialog.connect_response(move |dialog, response| {
+                if response == ResponseType::Accept {
+                    let ssid = ssid_entry.text().trim().to_string();
+                    let password = password_entry.text().to_string();
+
+                    if ssid.is_empty() || ssid.len() > 32 {
+                        status_for_response
+                            .set_text("Enter a hotspot name between 1 and 32 bytes.");
+                        return;
+                    }
+
+                    let valid_password = (8..=63).contains(&password.len())
+                        || (password.len() == 64
+                            && password.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                    if !valid_password {
+                        status_for_response.set_text(
+                            "Use a WPA password of 8–63 characters or 64 hexadecimal digits.",
+                        );
+                        return;
+                    }
+
+                    if sender_for_response
+                        .send(NetworkCommand::ConfigureHotspot {
+                            device_path: device_path.clone(),
+                            ssid,
+                            password,
+                        })
+                        .is_err()
+                    {
+                        status_for_response.set_text(
+                            "Could not submit hotspot changes: network worker unavailable.",
+                        );
+                    } else {
+                        status_for_response.set_text("Updating Wi-Fi hotspot…");
+                    }
+                }
+                dialog.close();
+            });
+
+            dialog.present();
+        }
+    });
+
+    show_hotspot_qr_button.connect_clicked({
+        let credentials = Rc::clone(&hotspot_credentials);
+        let status = scan_status.clone();
+
+        move |_| {
+            let Some((ssid, password)) = credentials.borrow().clone() else {
+                status.set_text(
+                    "Hotspot credentials are not available yet. Start or configure the hotspot in Vanta first.",
+                );
+                return;
+            };
+
+            let escape_wifi_value = |value: &str| {
+                let mut escaped = String::with_capacity(value.len());
+                for character in value.chars() {
+                    if matches!(character, '\\' | ';' | ',' | ':') {
+                        escaped.push('\\');
+                    }
+                    escaped.push(character);
+                }
+                escaped
+            };
+
+            let payload = format!(
+                "WIFI:T:WPA;S:{};P:{};;",
+                escape_wifi_value(&ssid),
+                escape_wifi_value(&password),
+            );
+
+            let code = match qrcode::QrCode::new(payload.as_bytes()) {
+                Ok(code) => code,
+                Err(error) => {
+                    status.set_text(&format!("Could not generate the hotspot QR code: {error}"));
+                    return;
+                }
+            };
+
+            let colors = code.to_colors();
+            let module_count = code.width();
+
+            let dialog = gtk4::Dialog::new();
+            dialog.set_title(Some("Connect to Wi-Fi Hotspot"));
+            dialog.set_modal(true);
+            dialog.set_default_width(360);
+
+            let content = dialog.content_area();
+            content.set_spacing(10);
+            content.set_margin_top(16);
+            content.set_margin_bottom(16);
+            content.set_margin_start(16);
+            content.set_margin_end(16);
+
+            let description = Label::new(Some("Scan this QR code with your phone camera to connect."));
+            description.set_wrap(true);
+            description.set_xalign(0.5);
+            content.append(&description);
+
+            let drawing = DrawingArea::new();
+            drawing.set_content_width(280);
+            drawing.set_content_height(280);
+            drawing.set_halign(gtk4::Align::Center);
+
+            drawing.set_draw_func(move |_, context, width, height| {
+                let _ = context.save();
+                context.set_source_rgb(1.0, 1.0, 1.0);
+                let _ = context.paint();
+
+                let quiet_zone = 4.0;
+                let modules = module_count as f64;
+                let scale = (width.min(height) as f64) / (modules + quiet_zone * 2.0);
+                let origin_x = (width as f64 - (modules + quiet_zone * 2.0) * scale) / 2.0;
+                let origin_y = (height as f64 - (modules + quiet_zone * 2.0) * scale) / 2.0;
+
+                context.set_source_rgb(0.0, 0.0, 0.0);
+                for (index, color) in colors.iter().enumerate() {
+                    if *color == qrcode::Color::Dark {
+                        let x = (index % module_count) as f64;
+                        let y = (index / module_count) as f64;
+                        context.rectangle(
+                            origin_x + (x + quiet_zone) * scale,
+                            origin_y + (y + quiet_zone) * scale,
+                            scale,
+                            scale,
+                        );
+                    }
+                }
+                let _ = context.fill();
+                let _ = context.restore();
+            });
+
+            content.append(&drawing);
+
+            let name_label = Label::new(Some(&format!("Network: {ssid}")));
+            name_label.set_selectable(true);
+            name_label.set_xalign(0.5);
+            content.append(&name_label);
+
+            let password_label = Label::new(Some(&format!("Password: {password}")));
+            password_label.set_selectable(true);
+            password_label.set_xalign(0.5);
+            content.append(&password_label);
+
+            dialog.add_button("Close", ResponseType::Close);
+            dialog.connect_response(|dialog, _| dialog.close());
             dialog.present();
         }
     });
@@ -1014,6 +1489,7 @@ pub fn make_network_page() -> GtkBox {
     let wifi_for_timer = wifi_toggle.clone();
     let airplane_for_timer = airplane_toggle.clone();
     let hotspot_for_timer = hotspot_toggle.clone();
+    let hotspot_credentials_for_timer = Rc::clone(&hotspot_credentials);
     let access_points_for_timer = network_list.clone();
     let updating_for_timer = Rc::clone(&updating_controls);
     let wifi_path_for_timer = Rc::clone(&wifi_device_path);
@@ -1041,10 +1517,11 @@ pub fn make_network_page() -> GtkBox {
 
             match result {
                 Ok(data) => {
+                    *hotspot_credentials_for_timer.borrow_mut() = data.hotspot_credentials.clone();
                     updating_for_timer.set(true);
-                    wifi_for_timer.set_active(data.wifi_enabled);
-                    airplane_for_timer.set_active(data.airplane_mode_enabled);
-                    hotspot_for_timer.set_active(data.hotspot_enabled);
+                    wifi_for_timer.set_state(data.wifi_enabled);
+                    airplane_for_timer.set_state(data.airplane_mode_enabled);
+                    hotspot_for_timer.set_state(data.hotspot_enabled);
                     updating_for_timer.set(false);
 
                     wifi_for_timer.set_sensitive(
@@ -1054,23 +1531,27 @@ pub fn make_network_page() -> GtkBox {
                     );
                     airplane_for_timer.set_sensitive(true);
                     hotspot_for_timer.set_sensitive(
-                        data.hotspot_enabled || (data.networking_enabled
-                            && data.wifi_enabled
-                            && data.wifi_hardware_enabled != Some(false)
-                            && !data.airplane_mode_enabled),
+                        data.hotspot_enabled
+                            || (data.networking_enabled
+                                && data.wifi_enabled
+                                && data.wifi_hardware_enabled != Some(false)
+                                && !data.airplane_mode_enabled),
                     );
 
                     *wifi_path_for_timer.borrow_mut() = data.wifi_device_path.clone();
 
                     if let Some((dialog, rows)) = saved_dialog_for_timer.borrow().as_ref() {
                         if dialog.is_visible() {
-                            let key: Vec<(String, String, bool)> = data.saved_networks
+                            let key: Vec<(String, String, bool)> = data
+                                .saved_networks
                                 .iter()
-                                .map(|network| (
-                                    network.object_path.clone(),
-                                    network.ssid.clone(),
-                                    network.secured,
-                                ))
+                                .map(|network| {
+                                    (
+                                        network.object_path.clone(),
+                                        network.ssid.clone(),
+                                        network.secured,
+                                    )
+                                })
                                 .collect();
 
                             if saved_networks_key_for_timer.borrow().as_ref() != Some(&key) {

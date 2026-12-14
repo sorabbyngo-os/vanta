@@ -141,6 +141,11 @@ impl SystemBus {
         ))
     }
 
+    /// Find the active NetworkManager connection configured as a Wi-Fi hotspot.
+    pub fn active_wifi_hotspot(&self) -> Result<Option<String>, String> {
+        zbus::block_on(network::active_wifi_hotspot_path(&self.connection))
+    }
+
     /// Stop a Wi-Fi hotspot by its active NetworkManager connection path.
     pub fn stop_wifi_hotspot(&self, active_connection_path: &str) -> Result<(), String> {
         zbus::block_on(network::stop_wifi_hotspot(
