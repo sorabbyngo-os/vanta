@@ -8,8 +8,8 @@ use std::{
 
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, DrawingArea, Entry, Frame, Label, Orientation, PasswordEntry,
-    ResponseType, ScrolledWindow, Separator, Spinner, Switch,
+    Box as GtkBox, Button, DrawingArea, Entry, Label, Orientation, PasswordEntry, ResponseType,
+    ScrolledWindow, Separator, Spinner, Switch,
 };
 use vanta_system::{
     network::{NetworkDeviceType, SavedWifiNetwork, WifiAccessPoint},
@@ -573,105 +573,25 @@ fn start_network_worker() -> (
     (data_receiver, command_sender)
 }
 
-fn make_rows_card(title: &str) -> (Frame, GtkBox, GtkBox) {
-    let content = GtkBox::new(Orientation::Vertical, 8);
-
-    let heading = Label::new(Some(title));
-    heading.set_xalign(0.0);
-    heading.add_css_class("card-title");
-    content.append(&heading);
-
-    let rows = GtkBox::new(Orientation::Vertical, 0);
-    content.append(&rows);
-
-    let frame = Frame::new(None);
-    frame.set_child(Some(&content));
-    frame.add_css_class("settings-card");
-
-    (frame, content, rows)
+fn make_wifi_signal_indicator(signal_strength: Option<u8>) -> gtk4::Image {
+    let level = match signal_strength.unwrap_or(0).min(100) {
+        0..=14 => "none",
+        15..=34 => "weak",
+        35..=59 => "ok",
+        60..=84 => "good",
+        _ => "excellent",
+    };
+    let image = gtk4::Image::from_icon_name(&format!("network-wireless-signal-{level}-symbolic"));
+    image.set_pixel_size(20);
+    image.set_valign(gtk4::Align::Center);
+    image
 }
 
-fn make_wifi_signal_indicator(signal_strength: Option<u8>) -> DrawingArea {
-    let area = DrawingArea::new();
-    area.set_content_width(20);
-    area.set_content_height(20);
-    area.set_valign(gtk4::Align::Center);
-
-    let strength = signal_strength.unwrap_or(0).min(100);
-    let phase = Rc::new(Cell::new(0.0_f64));
-    let draw_phase = Rc::clone(&phase);
-
-    area.set_draw_func(move |_, context, _, _| {
-        let level: usize = match strength {
-            0..=14 => 0,
-            15..=34 => 1,
-            35..=59 => 2,
-            60..=84 => 3,
-            _ => 4,
-        };
-
-        let pulse = 0.92 + draw_phase.get().sin() * 0.05;
-        let center_x = 10.0;
-        let center_y = 15.0;
-
-        for (index, radius) in [2.5, 4.5, 6.5, 8.5].iter().enumerate() {
-            if index < level {
-                context.set_source_rgba(0.35, 0.76, 1.0, pulse);
-            } else {
-                context.set_source_rgba(0.55, 0.59, 0.64, 0.25);
-            }
-
-            context.set_line_width(1.5);
-            context.arc(
-                center_x,
-                center_y,
-                *radius,
-                std::f64::consts::PI * 1.15,
-                std::f64::consts::PI * 1.85,
-            );
-            let _ = context.stroke();
-        }
-
-        context.set_source_rgba(0.35, 0.76, 1.0, if level > 0 { pulse } else { 0.55 });
-        context.arc(center_x, center_y, 1.4, 0.0, 2.0 * std::f64::consts::PI);
-        let _ = context.fill();
-    });
-
-    let weak_area = area.downgrade();
-    gtk4::glib::timeout_add_local(Duration::from_millis(90), move || {
-        let Some(area) = weak_area.upgrade() else {
-            return gtk4::glib::ControlFlow::Break;
-        };
-
-        phase.set((phase.get() + 0.16) % (2.0 * std::f64::consts::PI));
-        area.queue_draw();
-        gtk4::glib::ControlFlow::Continue
-    });
-
-    area
-}
-
-fn make_wifi_lock_indicator() -> DrawingArea {
-    let area = DrawingArea::new();
-    area.set_content_width(12);
-    area.set_content_height(16);
-    area.set_valign(gtk4::Align::Center);
-
-    area.set_draw_func(|_, context, _, _| {
-        context.set_source_rgba(0.65, 0.70, 0.77, 0.9);
-        context.set_line_width(1.5);
-
-        context.move_to(3.5, 7.5);
-        context.line_to(3.5, 5.5);
-        context.curve_to(3.5, 1.5, 8.5, 1.5, 8.5, 5.5);
-        context.line_to(8.5, 7.5);
-        let _ = context.stroke();
-
-        context.rectangle(2.0, 7.0, 8.0, 7.0);
-        let _ = context.fill();
-    });
-
-    area
+fn make_wifi_lock_indicator() -> gtk4::Image {
+    let image = gtk4::Image::from_icon_name("network-wireless-encrypted-symbolic");
+    image.set_pixel_size(16);
+    image.set_valign(gtk4::Align::Center);
+    image
 }
 
 fn append_wifi_rows(container: &GtkBox, access_points: &[WifiAccessPoint], empty_message: &str) {
@@ -840,6 +760,8 @@ fn append_saved_wifi_rows(
 
 pub fn make_network_page() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 10);
+    page.set_hexpand(true);
+    page.set_halign(gtk4::Align::Fill);
     page.set_margin_top(8);
     page.set_margin_bottom(24);
     page.set_margin_start(8);
@@ -851,11 +773,14 @@ pub fn make_network_page() -> GtkBox {
 
     page.append(&title);
 
-    let controls = GtkBox::new(Orientation::Horizontal, 18);
-    controls.set_homogeneous(false);
+    let controls = GtkBox::new(Orientation::Vertical, 8);
+    controls.set_hexpand(true);
 
     let wifi_control = GtkBox::new(Orientation::Horizontal, 8);
+    wifi_control.set_hexpand(true);
     let wifi_label = Label::new(Some("Wi-Fi"));
+    wifi_label.set_xalign(0.0);
+    wifi_label.set_hexpand(true);
     let wifi_toggle = Switch::new();
     wifi_toggle.set_valign(gtk4::Align::Center);
     wifi_control.append(&wifi_label);
@@ -863,7 +788,10 @@ pub fn make_network_page() -> GtkBox {
     controls.append(&wifi_control);
 
     let airplane_control = GtkBox::new(Orientation::Horizontal, 8);
+    airplane_control.set_hexpand(true);
     let airplane_label = Label::new(Some("Airplane Mode"));
+    airplane_label.set_xalign(0.0);
+    airplane_label.set_hexpand(true);
     let airplane_toggle = Switch::new();
     airplane_toggle.set_valign(gtk4::Align::Center);
     airplane_control.append(&airplane_label);
@@ -871,7 +799,10 @@ pub fn make_network_page() -> GtkBox {
     controls.append(&airplane_control);
 
     let hotspot_control = GtkBox::new(Orientation::Horizontal, 8);
+    hotspot_control.set_hexpand(true);
     let hotspot_label = Label::new(Some("Wi-Fi Hotspot"));
+    hotspot_label.set_xalign(0.0);
+    hotspot_label.set_hexpand(true);
     let hotspot_toggle = Switch::new();
     hotspot_toggle.set_valign(gtk4::Align::Center);
     hotspot_control.append(&hotspot_label);
@@ -879,52 +810,120 @@ pub fn make_network_page() -> GtkBox {
     controls.append(&hotspot_control);
 
     let configure_hotspot_button = Button::with_label("Configure Hotspot");
+    configure_hotspot_button.set_halign(gtk4::Align::Start);
     controls.append(&configure_hotspot_button);
 
-    let show_hotspot_qr_button = Button::with_label("Show QR Code");
-    controls.append(&show_hotspot_qr_button);
-
     let saved_networks_button = Button::with_label("Saved Networks");
+    saved_networks_button.set_halign(gtk4::Align::Start);
     controls.append(&saved_networks_button);
 
     let hidden_network_button = Button::with_label("Connect to Hidden Network");
+    hidden_network_button.set_halign(gtk4::Align::Start);
     controls.append(&hidden_network_button);
     page.append(&controls);
 
-    let (wifi_card, wifi_content, wifi_rows) = make_rows_card("Nearby Wi-Fi networks");
+    let hotspot_details = GtkBox::new(Orientation::Vertical, 10);
+    hotspot_details.set_hexpand(true);
+    hotspot_details.set_margin_top(8);
+    hotspot_details.set_margin_bottom(8);
+    hotspot_details.set_visible(false);
+
+    let hotspot_details_title = Label::new(Some("Connect to this hotspot"));
+    hotspot_details_title.set_xalign(0.0);
+    hotspot_details_title.add_css_class("section-title");
+    hotspot_details.append(&hotspot_details_title);
+
+    let hotspot_details_description = Label::new(Some(
+        "Scan this QR code with your phone camera, or enter the network name and password manually.",
+    ));
+    hotspot_details_description.set_xalign(0.0);
+    hotspot_details_description.set_wrap(true);
+    hotspot_details.append(&hotspot_details_description);
+
+    let hotspot_qr = DrawingArea::new();
+    hotspot_qr.set_content_width(200);
+    hotspot_qr.set_content_height(200);
+    hotspot_qr.set_halign(gtk4::Align::Start);
+
+    let hotspot_qr_data = Rc::new(RefCell::new(None::<(Vec<qrcode::Color>, usize)>));
+    hotspot_qr.set_draw_func({
+        let qr_data = Rc::clone(&hotspot_qr_data);
+        move |_, context, width, height| {
+            let _ = context.save();
+            context.set_source_rgb(1.0, 1.0, 1.0);
+            let _ = context.paint();
+
+            if let Some((colors, module_count)) = qr_data.borrow().as_ref() {
+                let quiet_zone = 4.0;
+                let modules = *module_count as f64;
+                let scale = (width.min(height) as f64) / (modules + quiet_zone * 2.0);
+                let origin_x = (width as f64 - (modules + quiet_zone * 2.0) * scale) / 2.0;
+                let origin_y = (height as f64 - (modules + quiet_zone * 2.0) * scale) / 2.0;
+
+                context.set_source_rgb(0.0, 0.0, 0.0);
+                for (index, color) in colors.iter().enumerate() {
+                    if *color == qrcode::Color::Dark {
+                        let x = (index % *module_count) as f64;
+                        let y = (index / *module_count) as f64;
+                        context.rectangle(
+                            origin_x + (x + quiet_zone) * scale,
+                            origin_y + (y + quiet_zone) * scale,
+                            scale,
+                            scale,
+                        );
+                    }
+                }
+                let _ = context.fill();
+            }
+
+            let _ = context.restore();
+        }
+    });
+    hotspot_details.append(&hotspot_qr);
+
+    let hotspot_name_label = Label::new(None);
+    hotspot_name_label.set_xalign(0.0);
+    hotspot_name_label.set_selectable(true);
+    hotspot_name_label.set_wrap(true);
+    hotspot_details.append(&hotspot_name_label);
+
+    let hotspot_password_label = Label::new(None);
+    hotspot_password_label.set_xalign(0.0);
+    hotspot_password_label.set_selectable(true);
+    hotspot_password_label.set_wrap(true);
+    hotspot_details.append(&hotspot_password_label);
+
+    page.append(&hotspot_details);
+
+    let wifi_heading = Label::new(Some("Nearby Wi-Fi networks"));
+    wifi_heading.set_xalign(0.0);
+    wifi_heading.add_css_class("section-title");
+    page.append(&wifi_heading);
 
     let scan_button = Button::with_label("Scan for networks");
     scan_button.set_halign(gtk4::Align::Start);
-    wifi_content.append(&scan_button);
+    page.append(&scan_button);
 
     let scan_feedback = GtkBox::new(Orientation::Horizontal, 8);
+    scan_feedback.set_hexpand(true);
     let scan_spinner = Spinner::new();
     scan_spinner.set_visible(false);
     let scan_status = Label::new(Some("Not scanning."));
     scan_status.set_xalign(0.0);
+    scan_status.set_hexpand(true);
     scan_status.set_wrap(true);
     scan_status.add_css_class("card-description");
     scan_feedback.append(&scan_spinner);
     scan_feedback.append(&scan_status);
-    wifi_content.append(&scan_feedback);
+    page.append(&scan_feedback);
 
     let network_list = GtkBox::new(Orientation::Vertical, 0);
+    network_list.set_hexpand(true);
+    network_list.set_halign(gtk4::Align::Fill);
     network_list.set_margin_top(8);
     network_list.set_margin_bottom(8);
-    network_list.set_margin_start(8);
-    network_list.set_margin_end(8);
     append_wifi_rows(&network_list, &[], "Waiting for the first scan…");
-
-    let network_scroll = ScrolledWindow::new();
-    network_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-    network_scroll.set_min_content_height(240);
-    network_scroll.set_max_content_height(420);
-    network_scroll.set_child(Some(&network_list));
-
-    network_scroll.add_css_class("settings-card");
-    wifi_content.append(&network_scroll);
-
-    page.append(&wifi_card);
+    page.append(&network_list);
 
     let (receiver, command_sender) = start_network_worker();
 
@@ -1208,114 +1207,6 @@ pub fn make_network_page() -> GtkBox {
         }
     });
 
-    show_hotspot_qr_button.connect_clicked({
-        let credentials = Rc::clone(&hotspot_credentials);
-        let status = scan_status.clone();
-
-        move |_| {
-            let Some((ssid, password)) = credentials.borrow().clone() else {
-                status.set_text(
-                    "Hotspot credentials are not available yet. Start or configure the hotspot in Vanta first.",
-                );
-                return;
-            };
-
-            let escape_wifi_value = |value: &str| {
-                let mut escaped = String::with_capacity(value.len());
-                for character in value.chars() {
-                    if matches!(character, '\\' | ';' | ',' | ':') {
-                        escaped.push('\\');
-                    }
-                    escaped.push(character);
-                }
-                escaped
-            };
-
-            let payload = format!(
-                "WIFI:T:WPA;S:{};P:{};;",
-                escape_wifi_value(&ssid),
-                escape_wifi_value(&password),
-            );
-
-            let code = match qrcode::QrCode::new(payload.as_bytes()) {
-                Ok(code) => code,
-                Err(error) => {
-                    status.set_text(&format!("Could not generate the hotspot QR code: {error}"));
-                    return;
-                }
-            };
-
-            let colors = code.to_colors();
-            let module_count = code.width();
-
-            let dialog = gtk4::Dialog::new();
-            dialog.set_title(Some("Connect to Wi-Fi Hotspot"));
-            dialog.set_modal(true);
-            dialog.set_default_width(360);
-
-            let content = dialog.content_area();
-            content.set_spacing(10);
-            content.set_margin_top(16);
-            content.set_margin_bottom(16);
-            content.set_margin_start(16);
-            content.set_margin_end(16);
-
-            let description = Label::new(Some("Scan this QR code with your phone camera to connect."));
-            description.set_wrap(true);
-            description.set_xalign(0.5);
-            content.append(&description);
-
-            let drawing = DrawingArea::new();
-            drawing.set_content_width(280);
-            drawing.set_content_height(280);
-            drawing.set_halign(gtk4::Align::Center);
-
-            drawing.set_draw_func(move |_, context, width, height| {
-                let _ = context.save();
-                context.set_source_rgb(1.0, 1.0, 1.0);
-                let _ = context.paint();
-
-                let quiet_zone = 4.0;
-                let modules = module_count as f64;
-                let scale = (width.min(height) as f64) / (modules + quiet_zone * 2.0);
-                let origin_x = (width as f64 - (modules + quiet_zone * 2.0) * scale) / 2.0;
-                let origin_y = (height as f64 - (modules + quiet_zone * 2.0) * scale) / 2.0;
-
-                context.set_source_rgb(0.0, 0.0, 0.0);
-                for (index, color) in colors.iter().enumerate() {
-                    if *color == qrcode::Color::Dark {
-                        let x = (index % module_count) as f64;
-                        let y = (index / module_count) as f64;
-                        context.rectangle(
-                            origin_x + (x + quiet_zone) * scale,
-                            origin_y + (y + quiet_zone) * scale,
-                            scale,
-                            scale,
-                        );
-                    }
-                }
-                let _ = context.fill();
-                let _ = context.restore();
-            });
-
-            content.append(&drawing);
-
-            let name_label = Label::new(Some(&format!("Network: {ssid}")));
-            name_label.set_selectable(true);
-            name_label.set_xalign(0.5);
-            content.append(&name_label);
-
-            let password_label = Label::new(Some(&format!("Password: {password}")));
-            password_label.set_selectable(true);
-            password_label.set_xalign(0.5);
-            content.append(&password_label);
-
-            dialog.add_button("Close", ResponseType::Close);
-            dialog.connect_response(|dialog, _| dialog.close());
-            dialog.present();
-        }
-    });
-
     let scan_in_progress = Rc::new(Cell::new(false));
 
     let saved_dialog = Rc::new(RefCell::new(None::<(gtk4::Dialog, GtkBox)>));
@@ -1490,6 +1381,11 @@ pub fn make_network_page() -> GtkBox {
     let airplane_for_timer = airplane_toggle.clone();
     let hotspot_for_timer = hotspot_toggle.clone();
     let hotspot_credentials_for_timer = Rc::clone(&hotspot_credentials);
+    let hotspot_details_for_timer = hotspot_details.clone();
+    let hotspot_qr_for_timer = hotspot_qr.clone();
+    let hotspot_qr_data_for_timer = Rc::clone(&hotspot_qr_data);
+    let hotspot_name_for_timer = hotspot_name_label.clone();
+    let hotspot_password_for_timer = hotspot_password_label.clone();
     let access_points_for_timer = network_list.clone();
     let updating_for_timer = Rc::clone(&updating_controls);
     let wifi_path_for_timer = Rc::clone(&wifi_device_path);
@@ -1517,7 +1413,58 @@ pub fn make_network_page() -> GtkBox {
 
             match result {
                 Ok(data) => {
+                    let credentials_changed = hotspot_credentials_for_timer.borrow().as_ref()
+                        != data.hotspot_credentials.as_ref();
+
                     *hotspot_credentials_for_timer.borrow_mut() = data.hotspot_credentials.clone();
+
+                    if credentials_changed {
+                        if let Some((ssid, password)) = data.hotspot_credentials.as_ref() {
+                            let escape_wifi_value = |value: &str| {
+                                let mut escaped = String::with_capacity(value.len());
+                                for character in value.chars() {
+                                    if matches!(character, '\\' | ';' | ',' | ':') {
+                                        escaped.push('\\');
+                                    }
+                                    escaped.push(character);
+                                }
+                                escaped
+                            };
+
+                            let payload = format!(
+                                "WIFI:T:WPA;S:{};P:{};;",
+                                escape_wifi_value(ssid),
+                                escape_wifi_value(password),
+                            );
+
+                            match qrcode::QrCode::new(payload.as_bytes()) {
+                                Ok(code) => {
+                                    *hotspot_qr_data_for_timer.borrow_mut() =
+                                        Some((code.to_colors(), code.width()));
+                                    hotspot_name_for_timer
+                                        .set_text(&format!("Network name: {ssid}"));
+                                    hotspot_password_for_timer
+                                        .set_text(&format!("Password: {password}"));
+                                    hotspot_qr_for_timer.queue_draw();
+                                }
+                                Err(error) => {
+                                    *hotspot_qr_data_for_timer.borrow_mut() = None;
+                                    scan_status_for_timer.set_text(&format!(
+                                        "Could not generate hotspot QR code: {error}"
+                                    ));
+                                }
+                            }
+                        } else {
+                            *hotspot_qr_data_for_timer.borrow_mut() = None;
+                            hotspot_name_for_timer.set_text("");
+                            hotspot_password_for_timer.set_text("");
+                            hotspot_qr_for_timer.queue_draw();
+                        }
+                    }
+
+                    hotspot_details_for_timer
+                        .set_visible(data.hotspot_enabled && data.hotspot_credentials.is_some());
+
                     updating_for_timer.set(true);
                     wifi_for_timer.set_state(data.wifi_enabled);
                     airplane_for_timer.set_state(data.airplane_mode_enabled);

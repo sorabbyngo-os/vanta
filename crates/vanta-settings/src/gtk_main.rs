@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DropDown, Frame, Label,
-    Orientation, Scale, ScrolledWindow, Stack, StackTransitionType,
+    Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, FlowBox, Image, Label,
+    Orientation, Scale, ScrolledWindow, Stack, StackTransitionType, ToggleButton,
 };
 
 const CSS: &str = r#"
@@ -103,6 +103,48 @@ window {
     font-size: 11px;
     font-weight: 700;
 }
+
+.appearance-style-choice {
+    min-height: 104px;
+    padding: 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(190, 215, 255, 0.18);
+    background: rgba(125, 165, 220, 0.08);
+}
+
+.appearance-style-choice:checked {
+    border: 2px solid @accent_color;
+    background: alpha(@accent_color, 0.13);
+}
+
+.appearance-style-choice image {
+    -gtk-icon-size: 28px;
+}
+
+.accent-swatch {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    color: white;
+    font-size: 18px;
+}
+
+.accent-swatch:checked {
+    border: 3px solid @theme_fg_color;
+    box-shadow: 0 0 0 2px @accent_color;
+}
+
+.accent-swatch.blue { background: #3584e4; }
+.accent-swatch.teal { background: #2190a4; }
+.accent-swatch.green { background: #3a944a; }
+.accent-swatch.yellow { background: #c88800; }
+.accent-swatch.orange { background: #e66100; }
+.accent-swatch.red { background: #e01b24; }
+.accent-swatch.pink { background: #d56199; }
+.accent-swatch.purple { background: #9141ac; }
+.accent-swatch.slate { background: #6e7b8b; }
 "#;
 
 fn label(text: &str, class: &str) -> Label {
@@ -113,19 +155,19 @@ fn label(text: &str, class: &str) -> Label {
     widget
 }
 
-fn make_card(title: &str, description: &str) -> Frame {
-    let content = GtkBox::new(Orientation::Vertical, 8);
-    content.append(&label(title, "card-title"));
-    content.append(&label(description, "card-description"));
-
-    let frame = Frame::new(None);
-    frame.set_child(Some(&content));
-    frame.add_css_class("settings-card");
-    frame
+fn make_card(title: &str, description: &str) -> GtkBox {
+    let section = GtkBox::new(Orientation::Vertical, 6);
+    section.set_hexpand(true);
+    section.set_halign(gtk4::Align::Fill);
+    section.append(&label(title, "card-title"));
+    section.append(&label(description, "card-description"));
+    section
 }
 
 fn make_overview_page() -> (GtkBox, Vec<Label>) {
     let page = GtkBox::new(Orientation::Vertical, 10);
+    page.set_hexpand(true);
+    page.set_halign(gtk4::Align::Fill);
     page.set_margin_top(8);
     page.set_margin_bottom(24);
     page.set_margin_start(8);
@@ -140,18 +182,17 @@ fn make_overview_page() -> (GtkBox, Vec<Label>) {
     let mut status_labels = Vec::new();
 
     for title in ["Network", "Bluetooth", "Power", "Storage"] {
-        let content = GtkBox::new(Orientation::Vertical, 8);
-        content.append(&label(title, "card-title"));
+        let section = GtkBox::new(Orientation::Vertical, 6);
+        section.set_hexpand(true);
+        section.set_halign(gtk4::Align::Fill);
+        section.append(&label(title, "card-title"));
 
         let status = label("Loading system information…", "card-description");
         status.set_selectable(true);
-        content.append(&status);
+        section.append(&status);
         status_labels.push(status);
 
-        let frame = Frame::new(None);
-        frame.set_child(Some(&content));
-        frame.add_css_class("settings-card");
-        page.append(&frame);
+        page.append(&section);
     }
 
     (page, status_labels)
@@ -159,6 +200,8 @@ fn make_overview_page() -> (GtkBox, Vec<Label>) {
 
 fn make_page(title: &str, description: &str, cards: &[(&str, &str)]) -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 10);
+    page.set_hexpand(true);
+    page.set_halign(gtk4::Align::Fill);
     page.set_margin_top(8);
     page.set_margin_bottom(24);
     page.set_margin_start(8);
@@ -175,13 +218,18 @@ fn make_page(title: &str, description: &str, cards: &[(&str, &str)]) -> GtkBox {
 }
 
 fn make_setting_row(title: &str, description: &str, control: &impl IsA<gtk4::Widget>) -> GtkBox {
-    let row = GtkBox::new(Orientation::Horizontal, 14);
-    row.set_valign(gtk4::Align::Center);
+    let row = GtkBox::new(Orientation::Vertical, 8);
+    row.set_hexpand(true);
+    row.set_halign(gtk4::Align::Fill);
 
     let text = GtkBox::new(Orientation::Vertical, 3);
     text.set_hexpand(true);
+    text.set_halign(gtk4::Align::Fill);
     text.append(&label(title, "card-title"));
     text.append(&label(description, "card-description"));
+
+    control.set_hexpand(true);
+    control.set_halign(gtk4::Align::Fill);
 
     row.append(&text);
     row.append(control);
@@ -189,7 +237,10 @@ fn make_setting_row(title: &str, description: &str, control: &impl IsA<gtk4::Wid
 }
 
 fn apply_appearance_css(provider: &CssProvider, theme: u32, accent: u32, glass: f64) {
-    let accents = ["#65b5ff", "#b69aff", "#69d6a1", "#ffc477"];
+    let accents = [
+        "#3584e4", "#2190a4", "#3a944a", "#c88800", "#e66100", "#e01b24", "#d56199", "#9141ac",
+        "#6e7b8b",
+    ];
     let accent_color = accents.get(accent as usize).unwrap_or(&accents[0]);
 
     let overrides = if theme == 1 {
@@ -272,6 +323,8 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
     use std::rc::Rc;
 
     let page = GtkBox::new(Orientation::Vertical, 18);
+    page.set_hexpand(true);
+    page.set_halign(gtk4::Align::Fill);
     page.set_margin_top(8);
     page.set_margin_bottom(24);
     page.set_margin_start(8);
@@ -287,69 +340,159 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
     let accent = Rc::new(Cell::new(0u32));
     let glass = Rc::new(Cell::new(0.13f64));
 
-    let group = GtkBox::new(Orientation::Vertical, 20);
-    group.set_margin_top(4);
-    group.set_margin_bottom(4);
-    group.set_margin_start(4);
-    group.set_margin_end(4);
-
-    let theme_dropdown = DropDown::from_strings(&["Dark", "Light"]);
-    theme_dropdown.set_selected(0);
-    theme_dropdown.set_size_request(190, -1);
-
-    let provider_for_theme = provider.clone();
-    let accent_for_theme = accent.clone();
-    let glass_for_theme = glass.clone();
-    let theme_for_theme = theme.clone();
-
-    theme_dropdown.connect_selected_notify(move |dropdown| {
-        let selected = dropdown.selected();
-        theme_for_theme.set(selected);
-        apply_appearance_css(
-            &provider_for_theme,
-            selected,
-            accent_for_theme.get(),
-            glass_for_theme.get(),
-        );
-    });
-
-    group.append(&make_setting_row(
-        "Colour theme",
-        "Choose the overall appearance of Vanta.",
-        &theme_dropdown,
+    let style_section = GtkBox::new(Orientation::Vertical, 10);
+    style_section.set_hexpand(true);
+    style_section.set_halign(gtk4::Align::Fill);
+    style_section.append(&label("Style", "card-title"));
+    style_section.append(&label(
+        "Choose the overall appearance of your Vanta desktop.",
+        "card-description",
     ));
 
-    let accent_dropdown = DropDown::from_strings(&["Azure", "Violet", "Emerald", "Amber"]);
-    accent_dropdown.set_selected(0);
-    accent_dropdown.set_size_request(190, -1);
+    let style_choices = GtkBox::new(Orientation::Horizontal, 12);
+    style_choices.set_hexpand(true);
+    style_choices.set_halign(gtk4::Align::Fill);
 
-    let provider_for_accent = provider.clone();
-    let theme_for_accent = theme.clone();
-    let glass_for_accent = glass.clone();
-    let accent_for_accent = accent.clone();
+    let mut first_style: Option<ToggleButton> = None;
 
-    accent_dropdown.connect_selected_notify(move |dropdown| {
-        let selected = dropdown.selected();
-        accent_for_accent.set(selected);
-        apply_appearance_css(
-            &provider_for_accent,
-            theme_for_accent.get(),
-            selected,
-            glass_for_accent.get(),
-        );
-    });
+    for (index, (name, icon_name)) in [
+        ("Dark", "weather-clear-night-symbolic"),
+        ("Light", "weather-clear-symbolic"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let button = ToggleButton::new();
+        button.add_css_class("appearance-style-choice");
+        button.set_hexpand(true);
+        button.set_tooltip_text(Some(name));
 
-    group.append(&make_setting_row(
-        "Accent colour",
+        let content = GtkBox::new(Orientation::Vertical, 8);
+        content.set_halign(gtk4::Align::Center);
+        content.set_valign(gtk4::Align::Center);
+
+        let icon = Image::from_icon_name(icon_name);
+        icon.set_pixel_size(30);
+        content.append(&icon);
+        content.append(&label(name, "card-title"));
+        button.set_child(Some(&content));
+
+        if let Some(first) = first_style.as_ref() {
+            button.set_group(Some(first));
+        } else {
+            first_style = Some(button.clone());
+        }
+
+        button.set_active(index == 0);
+
+        let provider_for_style = provider.clone();
+        let accent_for_style = accent.clone();
+        let glass_for_style = glass.clone();
+        let theme_for_style = theme.clone();
+
+        button.connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+
+            let selected = index as u32;
+            theme_for_style.set(selected);
+            apply_appearance_css(
+                &provider_for_style,
+                selected,
+                accent_for_style.get(),
+                glass_for_style.get(),
+            );
+        });
+
+        style_choices.append(&button);
+    }
+
+    style_section.append(&style_choices);
+    page.append(&style_section);
+
+    let accent_section = GtkBox::new(Orientation::Vertical, 10);
+    accent_section.set_hexpand(true);
+    accent_section.set_halign(gtk4::Align::Fill);
+    accent_section.append(&label("Accent Color", "card-title"));
+    accent_section.append(&label(
         "Choose the highlight colour used by Vanta controls.",
-        &accent_dropdown,
+        "card-description",
     ));
+
+    let accent_choices = FlowBox::new();
+    accent_choices.set_selection_mode(gtk4::SelectionMode::None);
+    accent_choices.set_min_children_per_line(3);
+    accent_choices.set_max_children_per_line(9);
+    accent_choices.set_row_spacing(10);
+    accent_choices.set_column_spacing(10);
+    accent_choices.set_hexpand(true);
+    accent_choices.set_halign(gtk4::Align::Start);
+
+    let accent_options = [
+        ("Blue", "blue"),
+        ("Teal", "teal"),
+        ("Green", "green"),
+        ("Yellow", "yellow"),
+        ("Orange", "orange"),
+        ("Red", "red"),
+        ("Pink", "pink"),
+        ("Purple", "purple"),
+        ("Slate", "slate"),
+    ];
+
+    let mut first_accent: Option<ToggleButton> = None;
+
+    for (index, (name, css_class)) in accent_options.into_iter().enumerate() {
+        let button = ToggleButton::with_label("●");
+        button.add_css_class("accent-swatch");
+        button.add_css_class(css_class);
+        button.set_tooltip_text(Some(name));
+        button.set_size_request(38, 38);
+
+        if let Some(first) = first_accent.as_ref() {
+            button.set_group(Some(first));
+        } else {
+            first_accent = Some(button.clone());
+        }
+
+        button.set_active(index == 0);
+
+        let provider_for_accent = provider.clone();
+        let theme_for_accent = theme.clone();
+        let glass_for_accent = glass.clone();
+        let accent_for_accent = accent.clone();
+
+        button.connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+
+            let selected = index as u32;
+            accent_for_accent.set(selected);
+            apply_appearance_css(
+                &provider_for_accent,
+                theme_for_accent.get(),
+                selected,
+                glass_for_accent.get(),
+            );
+        });
+
+        accent_choices.insert(&button, -1);
+    }
+
+    accent_section.append(&accent_choices);
+    page.append(&accent_section);
+
+    let glass_section = GtkBox::new(Orientation::Vertical, 8);
+    glass_section.set_hexpand(true);
+    glass_section.set_halign(gtk4::Align::Fill);
 
     let glass_scale = Scale::with_range(Orientation::Horizontal, 0.0, 0.35, 0.01);
     glass_scale.set_value(0.13);
     glass_scale.set_draw_value(false);
-    glass_scale.set_size_request(190, -1);
-    glass_scale.set_hexpand(false);
+    glass_scale.set_hexpand(true);
+    glass_scale.set_halign(gtk4::Align::Fill);
 
     let provider_for_glass = provider.clone();
     let theme_for_glass = theme.clone();
@@ -367,28 +510,23 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
         );
     });
 
-    group.append(&make_setting_row(
-        "Glass intensity",
+    glass_section.append(&label("Glass intensity", "card-title"));
+    glass_section.append(&label(
         "Adjust the translucency of Vanta's surfaces.",
-        &glass_scale,
-    ));
-
-    let frame = Frame::new(None);
-    frame.set_child(Some(&group));
-    frame.add_css_class("settings-card");
-    page.append(&frame);
-
-    let preview = GtkBox::new(Orientation::Vertical, 8);
-    preview.append(&label("Live preview", "card-title"));
-    preview.append(&label(
-        "Your theme, accent colour and glass intensity are applied immediately.",
         "card-description",
     ));
+    glass_section.append(&glass_scale);
+    page.append(&glass_section);
 
-    let preview_frame = Frame::new(None);
-    preview_frame.set_child(Some(&preview));
-    preview_frame.add_css_class("settings-card");
-    page.append(&preview_frame);
+    let preview = GtkBox::new(Orientation::Vertical, 8);
+    preview.set_hexpand(true);
+    preview.set_halign(gtk4::Align::Fill);
+    preview.append(&label("Live preview", "card-title"));
+    preview.append(&label(
+        "Your style, accent colour and glass intensity are applied immediately.",
+        "card-description",
+    ));
+    page.append(&preview);
 
     page
 }
@@ -603,13 +741,13 @@ fn build_ui(application: &Application) {
     scroll.set_child(Some(&stack));
 
     let content_container = GtkBox::new(Orientation::Horizontal, 0);
-    content_container.set_halign(gtk4::Align::Center);
+    content_container.set_halign(gtk4::Align::Fill);
     content_container.set_hexpand(true);
     content_container.set_vexpand(true);
     content_container.append(&scroll);
 
-    scroll.set_max_content_width(760);
-    scroll.set_propagate_natural_width(true);
+    scroll.set_max_content_width(-1);
+    scroll.set_propagate_natural_width(false);
 
     main_area.append(&content_container);
 

@@ -7,7 +7,7 @@ use std::{
 };
 
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, DropDown, Frame, Label, Orientation, StringList};
+use gtk4::{Box as GtkBox, DropDown, Label, Orientation, StringList};
 use vanta_system::{
     power::{BatteryState, PowerActionCapability, PowerSnapshot},
     SystemBus,
@@ -224,31 +224,33 @@ fn start_power_worker() -> (
     (data_receiver, command_sender)
 }
 
-fn make_card(title: &str, description: &str) -> (Frame, Label) {
-    let content = GtkBox::new(Orientation::Vertical, 8);
+fn make_section(title: &str, description: &str) -> (GtkBox, Label) {
+    let section = GtkBox::new(Orientation::Vertical, 8);
+    section.set_hexpand(true);
+    section.set_halign(gtk4::Align::Fill);
 
     let heading = Label::new(Some(title));
     heading.set_xalign(0.0);
+    heading.set_wrap(true);
     heading.add_css_class("card-title");
 
     let value = Label::new(Some(description));
     value.set_xalign(0.0);
     value.set_wrap(true);
     value.set_selectable(true);
+    value.set_hexpand(true);
     value.add_css_class("card-description");
 
-    content.append(&heading);
-    content.append(&value);
+    section.append(&heading);
+    section.append(&value);
 
-    let frame = Frame::new(None);
-    frame.set_child(Some(&content));
-    frame.add_css_class("settings-card");
-
-    (frame, value)
+    (section, value)
 }
 
 pub fn make_power_page() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 10);
+    page.set_hexpand(true);
+    page.set_halign(gtk4::Align::Fill);
     page.set_margin_top(8);
     page.set_margin_bottom(24);
     page.set_margin_start(8);
@@ -268,14 +270,14 @@ pub fn make_power_page() -> GtkBox {
     page.append(&title);
     page.append(&description);
 
-    let (source_card, source_value) = make_card("Power source", "Loading power information…");
+    let (source_card, source_value) = make_section("Power source", "Loading power information…");
     page.append(&source_card);
 
-    let (battery_card, battery_value) = make_card("Batteries", "Reading battery information…");
+    let (battery_card, battery_value) = make_section("Batteries", "Reading battery information…");
     page.append(&battery_card);
 
     let (profile_card, profile_status) =
-        make_card("Power profile", "Loading available power profiles…");
+        make_section("Power profile", "Loading available power profiles…");
 
     let profile_details = Label::new(Some("Loading profile drivers…"));
     profile_details.set_xalign(0.0);
@@ -283,20 +285,16 @@ pub fn make_power_page() -> GtkBox {
     profile_details.set_selectable(true);
     profile_details.add_css_class("card-description");
 
-    let profile_content = profile_card
-        .child()
-        .and_downcast::<GtkBox>()
-        .expect("Power profile card content should be a box");
-
     let profiles = StringList::new(&["Loading…"]);
     let profile_dropdown = DropDown::new(Some(profiles.clone()), None::<gtk4::Expression>);
     profile_dropdown.set_hexpand(true);
-    profile_content.append(&profile_dropdown);
-    profile_content.append(&profile_details);
+    profile_dropdown.set_halign(gtk4::Align::Fill);
+    profile_card.append(&profile_dropdown);
+    profile_card.append(&profile_details);
     page.append(&profile_card);
 
     let (warning_card, warning_value) =
-        make_card("Performance", "Checking system performance status…");
+        make_section("Performance", "Checking system performance status…");
     page.append(&warning_card);
 
     let (receiver, command_sender) = start_power_worker();
