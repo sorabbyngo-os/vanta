@@ -13,6 +13,7 @@ pub enum ConnectivityPanel {
     Power,
     Workspaces,
     Brightness,
+    Audio,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub enum ControlAction {
     OpenKeyboardBacklight,
     OpenPower,
     OpenBrightness,
+    OpenAudio,
     BackToControls,
     RefreshConnectivity,
     ToggleMute,
@@ -445,7 +447,7 @@ pub fn draw(
                     11.0,
                 );
             }
-            ConnectivityPanel::None | ConnectivityPanel::Brightness => {
+            ConnectivityPanel::None | ConnectivityPanel::Brightness | ConnectivityPanel::Audio => {
                 unreachable!()
             }
         }
@@ -487,6 +489,53 @@ pub fn draw(
         if state.bluetooth_powered { "On" } else { "Off" },
         state.bluetooth_powered,
     );
+
+    // Main output volume slider.
+    let output_y = 154.0_f32;
+    let output_available = !state.outputs.is_empty();
+    let output_volume = state.output_volume_percent.min(150);
+
+    canvas.rounded_rect_f(16.0, output_y, 344.0, 56.0, 18.0, 0xB8323944);
+    font.draw_text(
+        canvas,
+        28.0,
+        output_y + 21.0,
+        "Output volume",
+        colors.text,
+        12.0,
+    );
+
+    let output_label = if output_available {
+        format!("{output_volume}%")
+    } else {
+        "Unavailable".to_string()
+    };
+    font.draw_text(
+        canvas,
+        296.0,
+        output_y + 21.0,
+        &output_label,
+        colors.text_muted,
+        11.0,
+    );
+
+    if output_available {
+        let fraction = output_volume as f32 / 150.0;
+        canvas.rounded_rect_f(44.0, output_y + 37.0, 288.0, 4.0, 2.0, 0xFF252D38);
+        canvas.rounded_rect_f(44.0, output_y + 38.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
+        canvas.rounded_rect_f(
+            44.0,
+            output_y + 37.0,
+            288.0 * fraction,
+            4.0,
+            2.0,
+            colors.accent,
+        );
+        let thumb = 44.0 + 288.0 * fraction;
+        canvas.rounded_rect_f(thumb - 6.0, output_y + 32.0, 12.0, 14.0, 6.0, 0x604A91D0);
+        canvas.rounded_rect_f(thumb - 4.0, output_y + 33.0, 8.0, 12.0, 4.0, 0xFFFFFFFF);
+        canvas.rounded_rect_f(thumb - 3.0, output_y + 35.0, 6.0, 1.0, 0.5, 0x55FFFFFF);
+    }
 
     // Brightness follows the connectivity tiles.
     canvas.rounded_rect_f(16.0, brightness_y, 344.0, 56.0, 18.0, 0xB8323944);
@@ -563,8 +612,8 @@ pub fn draw(
             utility_y,
             166.0,
             tile_height,
-            "Appearance",
-            ControlAction::OpenAppearance,
+            "Audio",
+            ControlAction::OpenAudio,
         ),
         (
             194.0,
@@ -603,6 +652,16 @@ pub fn draw(
             ControlAction::OpenPower,
         ));
     }
+
+    let third_row_y = second_row_y + tile_height + 4.0;
+    tiles.push((
+        16.0,
+        third_row_y,
+        166.0,
+        tile_height,
+        "Appearance",
+        ControlAction::OpenAppearance,
+    ));
 
     for (x, y, tile_width, tile_height, label, action) in tiles {
         let hovered = action_hovered == Some(action.clone());
@@ -673,6 +732,7 @@ fn draw_feature_popup(
         ConnectivityPanel::KeyboardBacklight => "Keyboard backlight",
         ConnectivityPanel::Power => "Power",
         ConnectivityPanel::Brightness => "Brightness",
+        ConnectivityPanel::Audio => "Audio",
         ConnectivityPanel::None | ConnectivityPanel::Workspaces => return,
     };
     font.draw_text(
@@ -872,6 +932,158 @@ fn draw_feature_popup(
                     colors.text_muted,
                     10.0,
                 );
+            }
+        }
+        ConnectivityPanel::Audio => {
+            // System master gain affects application playback streams.
+            canvas.rounded_rect_f(32.0, 122.0, 312.0, 62.0, 13.0, colors.quick_card);
+            font.draw_text(canvas, 44.0, 143.0, "SYSTEM MASTER", colors.text_muted, 9.0);
+            font.draw_text(
+                canvas,
+                294.0,
+                143.0,
+                &format!("{}%", state.system_volume_percent.min(100)),
+                colors.text,
+                10.0,
+            );
+            let master = state.system_volume_percent.min(100);
+            canvas.rounded_rect_f(44.0, 162.0, 288.0, 5.0, 2.5, 0xFF252D38);
+            canvas.rounded_rect_f(
+                44.0,
+                162.0,
+                288.0 * master as f32 / 100.0,
+                5.0,
+                2.5,
+                colors.accent,
+            );
+            let thumb = 44.0 + 288.0 * master as f32 / 100.0;
+            canvas.rounded_rect_f(thumb - 6.0, 157.0, 12.0, 15.0, 6.0, 0xFFFFFFFF);
+
+            font.draw_text(
+                canvas,
+                36.0,
+                201.0,
+                "OUTPUT DEVICES",
+                colors.text_muted,
+                9.0,
+            );
+            if state.outputs.is_empty() {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    226.0,
+                    "No output devices detected.",
+                    colors.text,
+                    10.0,
+                );
+            } else {
+                for (index, output) in state.outputs.iter().take(3).enumerate() {
+                    let y = 208.0 + index as f32 * 58.0;
+                    canvas.rounded_rect_f(32.0, y, 312.0, 54.0, 12.0, colors.quick_card);
+                    font.draw_text(
+                        canvas,
+                        44.0,
+                        y + 17.0,
+                        &truncate_label(&output.description, 27),
+                        colors.text,
+                        10.0,
+                    );
+                    let status = if output.muted { "Muted" } else { "Speaker" };
+                    font.draw_text(canvas, 294.0, y + 17.0, status, colors.text_muted, 8.0);
+                    font.draw_text(
+                        canvas,
+                        44.0,
+                        y + 39.0,
+                        &format!("{}%", output.volume_percent.min(150)),
+                        colors.text_muted,
+                        9.0,
+                    );
+                    canvas.rounded_rect_f(82.0, y + 34.0, 250.0, 5.0, 2.5, 0xFF252D38);
+                    canvas.rounded_rect_f(
+                        82.0,
+                        y + 34.0,
+                        250.0 * output.volume_percent.min(150) as f32 / 150.0,
+                        5.0,
+                        2.5,
+                        colors.accent,
+                    );
+                    let thumb = 82.0 + 250.0 * output.volume_percent.min(150) as f32 / 150.0;
+                    canvas.rounded_rect_f(thumb - 5.0, y + 29.0, 10.0, 15.0, 5.0, 0xFFFFFFFF);
+                }
+                if state.outputs.len() > 3 {
+                    font.draw_text(
+                        canvas,
+                        36.0,
+                        385.0,
+                        "Additional outputs not shown",
+                        colors.text_muted,
+                        8.0,
+                    );
+                }
+            }
+
+            font.draw_text(
+                canvas,
+                36.0,
+                390.0,
+                "MICROPHONE INPUTS",
+                colors.text_muted,
+                9.0,
+            );
+            if state.inputs.is_empty() {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    416.0,
+                    "No microphone inputs detected.",
+                    colors.text,
+                    10.0,
+                );
+            } else {
+                for (index, input) in state.inputs.iter().take(3).enumerate() {
+                    let y = 400.0 + index as f32 * 58.0;
+                    canvas.rounded_rect_f(32.0, y, 312.0, 54.0, 12.0, colors.quick_card);
+                    font.draw_text(
+                        canvas,
+                        44.0,
+                        y + 16.0,
+                        &truncate_label(&input.description, 25),
+                        colors.text,
+                        10.0,
+                    );
+                    let mute_label = if input.muted { "Muted" } else { "Mute" };
+                    canvas.rounded_rect_f(278.0, y + 5.0, 54.0, 20.0, 9.0, colors.quick_active);
+                    font.draw_text(canvas, 286.0, y + 19.0, mute_label, colors.text, 8.0);
+                    font.draw_text(
+                        canvas,
+                        44.0,
+                        y + 39.0,
+                        &format!("{}%", input.volume_percent.min(150)),
+                        colors.text_muted,
+                        9.0,
+                    );
+                    canvas.rounded_rect_f(82.0, y + 34.0, 250.0, 5.0, 2.5, 0xFF252D38);
+                    canvas.rounded_rect_f(
+                        82.0,
+                        y + 34.0,
+                        250.0 * input.volume_percent.min(150) as f32 / 150.0,
+                        5.0,
+                        2.5,
+                        colors.accent,
+                    );
+                    let thumb = 82.0 + 250.0 * input.volume_percent.min(150) as f32 / 150.0;
+                    canvas.rounded_rect_f(thumb - 5.0, y + 29.0, 10.0, 15.0, 5.0, 0xFFFFFFFF);
+                }
+                if state.inputs.len() > 3 {
+                    font.draw_text(
+                        canvas,
+                        36.0,
+                        574.0,
+                        "Additional microphones not shown",
+                        colors.text_muted,
+                        8.0,
+                    );
+                }
             }
         }
         ConnectivityPanel::Appearance => {
@@ -1094,6 +1306,52 @@ pub fn hit_test(
                     return Some(ControlAction::SetBrightnessPercent(percent));
                 }
             }
+            ConnectivityPanel::Audio => {
+                // Master slider.
+                if (44.0..332.0).contains(&x) && (154.0..174.0).contains(&y) {
+                    let percent = (((x - 44.0) / 288.0) * 100.0).round().clamp(0.0, 100.0) as u32;
+                    return Some(ControlAction::SetSystemVolumePercent(percent));
+                }
+
+                // Per-output sliders.
+                for output in state
+                    .outputs
+                    .iter()
+                    .take(3)
+                    .enumerate()
+                    .map(|(i, d)| (i, d))
+                {
+                    let (index, device) = output;
+                    let row_y = 208.0 + index as f64 * 58.0;
+                    if (82.0..332.0).contains(&x) && (row_y + 27.0..row_y + 49.0).contains(&y) {
+                        let percent =
+                            (((x - 82.0) / 250.0) * 150.0).round().clamp(0.0, 150.0) as u32;
+                        return Some(ControlAction::SetSinkVolumePercent {
+                            sink_name: device.name.clone(),
+                            percent,
+                        });
+                    }
+                }
+
+                // Per-input mute buttons and sliders.
+                for (index, device) in state.inputs.iter().take(3).enumerate() {
+                    let row_y = 400.0 + index as f64 * 58.0;
+                    if (278.0..332.0).contains(&x) && (row_y + 5.0..row_y + 25.0).contains(&y) {
+                        return Some(ControlAction::SetSourceMuted {
+                            source_name: device.name.clone(),
+                            muted: !device.muted,
+                        });
+                    }
+                    if (82.0..332.0).contains(&x) && (row_y + 27.0..row_y + 49.0).contains(&y) {
+                        let percent =
+                            (((x - 82.0) / 250.0) * 150.0).round().clamp(0.0, 150.0) as u32;
+                        return Some(ControlAction::SetSourceVolumePercent {
+                            source_name: device.name.clone(),
+                            percent,
+                        });
+                    }
+                }
+            }
             ConnectivityPanel::Appearance | ConnectivityPanel::Power => {}
             ConnectivityPanel::None | ConnectivityPanel::Workspaces => unreachable!(),
         }
@@ -1118,6 +1376,18 @@ pub fn hit_test(
         });
     }
 
+    let output_y = 154.0_f64;
+    if (16.0..360.0).contains(&x) && (output_y..output_y + 56.0).contains(&y) {
+        if !state.outputs.is_empty()
+            && (44.0..332.0).contains(&x)
+            && (output_y + 32.0..output_y + 47.0).contains(&y)
+        {
+            let percent = (((x - 44.0) / 288.0) * 150.0).round().clamp(0.0, 150.0) as u32;
+            return Some(ControlAction::SetOutputVolumePercent(percent));
+        }
+        return None;
+    }
+
     let brightness_y = 218.0_f64;
     let utility_y = 282.0_f64;
 
@@ -1135,15 +1405,17 @@ pub fn hit_test(
     let compact_tiles = utility_y + 84.0 > height as f64 - 8.0;
     let tile_height = if compact_tiles { 30.0 } else { 40.0 };
     let second_row_y = utility_y + tile_height + 4.0;
+    let third_row_y = second_row_y + tile_height + 4.0;
 
     let first_row = (utility_y..utility_y + tile_height).contains(&y);
     let second_row = (second_row_y..second_row_y + tile_height).contains(&y);
+    let third_row = (third_row_y..third_row_y + tile_height).contains(&y);
     let left_column = (16.0..182.0).contains(&x);
     let right_column = (194.0..360.0).contains(&x);
 
     if first_row {
         if left_column {
-            return Some(ControlAction::OpenAppearance);
+            return Some(ControlAction::OpenAudio);
         }
         if right_column {
             return Some(ControlAction::OpenWorkspaces);
@@ -1161,6 +1433,10 @@ pub fn hit_test(
         } else if left_column {
             return Some(ControlAction::OpenPower);
         }
+    }
+
+    if third_row && left_column {
+        return Some(ControlAction::OpenAppearance);
     }
 
     None

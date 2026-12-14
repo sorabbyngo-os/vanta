@@ -52,7 +52,7 @@ const BAR_H: u32 = render::theme::PANEL_HEIGHT;
 const DOCK_SURFACE_HEIGHT: u32 = render::theme::DOCK_HEIGHT + 16;
 const INITIAL_WIDTH: u32 = 1280;
 const QUICK_SETTINGS_WIDTH: u32 = 376;
-const QUICK_SETTINGS_HEIGHT: u32 = 480;
+const QUICK_SETTINGS_HEIGHT: u32 = 640;
 
 fn main() {
     let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY is not set");
@@ -226,6 +226,8 @@ fn main() {
         last_output_volume_slider_percent: None,
         sink_volume_slider_dragging: None,
         last_sink_volume_slider_percent: None,
+        source_volume_slider_dragging: None,
+        last_source_volume_slider_percent: None,
         brightness_slider_dragging: false,
         last_brightness_slider_percent: None,
         controls_hovered: false,
@@ -472,6 +474,8 @@ struct VantaShell {
     last_output_volume_slider_percent: Option<u32>,
     sink_volume_slider_dragging: Option<String>,
     last_sink_volume_slider_percent: Option<u32>,
+    source_volume_slider_dragging: Option<String>,
+    last_source_volume_slider_percent: Option<u32>,
     brightness_slider_dragging: bool,
     last_brightness_slider_percent: Option<u32>,
     controls_hovered: bool,
@@ -591,10 +595,6 @@ impl VantaShell {
         if self.quick_settings_visible {
             self.request_quick_settings_redraw();
         }
-
-        if let Err(error) = self.control_worker.perform(action) {
-            eprintln!("vanta-shell: cannot queue output-volume update: {error}");
-        }
     }
 
     fn update_sink_volume_slider(&mut self, x: f64) {
@@ -616,6 +616,29 @@ impl VantaShell {
         }
         if let Err(error) = self.control_worker.perform(action) {
             eprintln!("vanta-shell: cannot queue sink-volume update: {error}");
+        }
+    }
+
+    fn update_source_volume_slider(&mut self, x: f64) {
+        let Some(source_name) = self.source_volume_slider_dragging.clone() else {
+            return;
+        };
+        let percent = (((x - 82.0) / 250.0) * 150.0).round().clamp(0.0, 150.0) as u32;
+        if self.last_source_volume_slider_percent == Some(percent) {
+            return;
+        }
+        self.last_source_volume_slider_percent = Some(percent);
+
+        let action = render::quick_settings::ControlAction::SetSourceVolumePercent {
+            source_name,
+            percent,
+        };
+        render::quick_settings::apply_optimistic(&mut self.control_state, action.clone());
+        if self.quick_settings_visible {
+            self.request_quick_settings_redraw();
+        }
+        if let Err(error) = self.control_worker.perform(action) {
+            eprintln!("vanta-shell: cannot queue microphone-volume update: {error}");
         }
     }
 
@@ -964,6 +987,10 @@ impl VantaShell {
                 if let Err(error) = self.control_worker.refresh_connectivity() {
                     eprintln!("vanta-shell: cannot queue Bluetooth discovery: {error}");
                 }
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::OpenAudio) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Audio;
                 self.request_quick_settings_redraw();
             }
             Some(render::quick_settings::ControlAction::OpenBrightness) => {
@@ -2048,6 +2075,16 @@ impl PointerHandler for VantaShell {
                                 self.last_sink_volume_slider_percent = None;
                                 self.update_sink_volume_slider(x);
                             }
+                            Some(
+                                render::quick_settings::ControlAction::SetSourceVolumePercent {
+                                    source_name,
+                                    ..
+                                },
+                            ) => {
+                                self.source_volume_slider_dragging = Some(source_name);
+                                self.last_source_volume_slider_percent = None;
+                                self.update_source_volume_slider(x);
+                            }
                             Some(render::quick_settings::ControlAction::SetBrightnessPercent(
                                 _,
                             )) => {
@@ -2069,6 +2106,11 @@ impl PointerHandler for VantaShell {
                     {
                         self.update_sink_volume_slider(x);
                     }
+                    PointerEventKind::Motion { .. }
+                        if self.source_volume_slider_dragging.is_some() =>
+                    {
+                        self.update_source_volume_slider(x);
+                    }
                     PointerEventKind::Motion { .. } if self.brightness_slider_dragging => {
                         self.update_brightness_slider(x);
                     }
@@ -2083,6 +2125,16 @@ impl PointerHandler for VantaShell {
                     ..
                 }
             ) {
+                if self.output_volume_slider_dragging {
+                    if let Some(percent) = self.last_output_volume_slider_percent {
+                        let action =
+                            render::quick_settings::ControlAction::SetOutputVolumePercent(percent);
+                        if let Err(error) = self.control_worker.perform(action) {
+                            eprintln!("vanta-shell: cannot queue output-volume update: {error}");
+                        }
+                    }
+                }
+
                 if self.brightness_slider_dragging {
                     if let Some(percent) = self.last_brightness_slider_percent {
                         let action =
@@ -2099,6 +2151,8 @@ impl PointerHandler for VantaShell {
                 self.last_output_volume_slider_percent = None;
                 self.sink_volume_slider_dragging = None;
                 self.last_sink_volume_slider_percent = None;
+                self.source_volume_slider_dragging = None;
+                self.last_source_volume_slider_percent = None;
                 self.brightness_slider_dragging = false;
                 self.last_brightness_slider_percent = None;
             }
