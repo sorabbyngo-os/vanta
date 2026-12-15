@@ -1,3 +1,8 @@
+use vanta_system::{
+    network::{NetworkDeviceState, NetworkDeviceType},
+    SystemBus,
+};
+
 use vanta_controls::{
     audio::AudioController,
     audio::AudioSnapshot,
@@ -9,6 +14,7 @@ pub struct ControlBackend {
     state: ControlState,
     audio: AudioController,
     audio_snapshot: AudioSnapshot,
+    system_bus: Option<SystemBus>,
 }
 
 impl ControlBackend {
@@ -26,6 +32,7 @@ impl ControlBackend {
             state: ControlState::read(),
             audio,
             audio_snapshot,
+            system_bus: SystemBus::connect().ok(),
         };
 
         if let Err(error) = backend.refresh_audio_state() {
@@ -39,6 +46,7 @@ impl ControlBackend {
         let previous = self.current_snapshot();
 
         self.state.refresh();
+        self.refresh_ethernet_state();
         let audio_result = self.refresh_audio_state();
         let current = self.current_snapshot();
 
@@ -50,6 +58,26 @@ impl ControlBackend {
         }
 
         audio_result.map(|()| None)
+    }
+
+    fn refresh_ethernet_state(&mut self) {
+        if let Some(bus) = &self.system_bus {
+            match bus.network_snapshot() {
+                Ok(snapshot) => {
+                    self.state.ethernet_devices = snapshot
+                        .devices
+                        .into_iter()
+                        .filter(|device| device.device_type == NetworkDeviceType::Ethernet)
+                        .map(|device| vanta_controls::controls::EthernetDevice {
+                            interface: device.interface,
+                            carrier_connected: device.link_connected.unwrap_or(false),
+                            activated: device.state == NetworkDeviceState::Activated,
+                        })
+                        .collect();
+                }
+                Err(error) => eprintln!("controls: Ethernet refresh failed: {error}"),
+            }
+        }
     }
 
     fn current_snapshot(&self) -> ControlSnapshot {
@@ -68,11 +96,16 @@ impl ControlBackend {
 
             ControlRequest::RefreshConnectivity => {
                 self.state.refresh_connectivity();
+                self.refresh_ethernet_state();
                 self.state_response()
             }
 
             ControlRequest::SetWifiEnabled { enabled } => {
                 self.perform_control(ControlCommand::SetWifiEnabled(enabled))
+            }
+
+            ControlRequest::ConnectWifi { ssid } => {
+                self.perform_control(ControlCommand::ConnectWifi(ssid))
             }
 
             ControlRequest::SetBluetoothEnabled { enabled } => {
@@ -134,9 +167,16 @@ impl ControlBackend {
     }
 
     fn perform_control(&mut self, command: ControlCommand) -> ControlResponse {
+        let refresh_connectivity = matches!(&command, ControlCommand::ConnectWifi(_));
+
         match self.state.perform(command) {
             Err(error) => Self::operation_error(&error),
-            Ok(()) => self.state_response(),
+            Ok(()) => {
+                if refresh_connectivity {
+                    self.state.refresh_connectivity();
+                }
+                self.state_response()
+            }
         }
     }
 

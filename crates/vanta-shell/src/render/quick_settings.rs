@@ -22,6 +22,7 @@ pub enum ControlAction {
     SwitchWorkspace(u32),
     CreateWorkspace,
     ToggleWifi,
+    ConnectWifi(String),
     ToggleBluetooth,
     OpenWifiDetails,
     OpenBluetoothDetails,
@@ -456,39 +457,97 @@ pub fn draw(
     }
 
     // Connectivity tiles
-    draw_connectivity_tile(
-        canvas,
-        font,
-        colors,
-        16.0,
-        72.0,
-        166.0,
-        66.0,
-        "Wi-Fi",
-        if state.wifi_enabled {
-            if state.wifi_connected {
-                "Connected"
+    if state.ethernet_devices.is_empty() {
+        draw_connectivity_tile(
+            canvas,
+            font,
+            colors,
+            16.0,
+            72.0,
+            166.0,
+            66.0,
+            "Wi-Fi",
+            if state.wifi_enabled {
+                if state.wifi_connected {
+                    "Connected"
+                } else {
+                    "Enabled · not connected"
+                }
             } else {
-                "Enabled · not connected"
-            }
-        } else {
-            "Off"
-        },
-        state.wifi_enabled,
-    );
+                "Off"
+            },
+            state.wifi_enabled,
+        );
 
-    draw_connectivity_tile(
-        canvas,
-        font,
-        colors,
-        194.0,
-        72.0,
-        166.0,
-        66.0,
-        "Bluetooth",
-        if state.bluetooth_powered { "On" } else { "Off" },
-        state.bluetooth_powered,
-    );
+        draw_connectivity_tile(
+            canvas,
+            font,
+            colors,
+            194.0,
+            72.0,
+            166.0,
+            66.0,
+            "Bluetooth",
+            if state.bluetooth_powered { "On" } else { "Off" },
+            state.bluetooth_powered,
+        );
+    } else {
+        let ethernet = &state.ethernet_devices[0];
+        let ethernet_status = if ethernet.activated && ethernet.carrier_connected {
+            "Connected"
+        } else if ethernet.carrier_connected {
+            "Connecting"
+        } else {
+            "Cable unplugged"
+        };
+
+        draw_connectivity_tile(
+            canvas,
+            font,
+            colors,
+            16.0,
+            72.0,
+            108.0,
+            54.0,
+            "Wi-Fi",
+            if state.wifi_enabled {
+                if state.wifi_connected {
+                    "Connected"
+                } else {
+                    "Enabled"
+                }
+            } else {
+                "Off"
+            },
+            state.wifi_enabled,
+        );
+
+        draw_connectivity_tile(
+            canvas,
+            font,
+            colors,
+            132.0,
+            72.0,
+            108.0,
+            54.0,
+            "Bluetooth",
+            if state.bluetooth_powered { "On" } else { "Off" },
+            state.bluetooth_powered,
+        );
+
+        draw_connectivity_tile(
+            canvas,
+            font,
+            colors,
+            248.0,
+            72.0,
+            112.0,
+            54.0,
+            "Ethernet",
+            ethernet_status,
+            ethernet.activated && ethernet.carrier_connected,
+        );
+    }
 
     // Main output volume slider.
     let output_y = 154.0_f32;
@@ -1187,23 +1246,41 @@ fn draw_connectivity_tile(
     status: &str,
     active: bool,
 ) {
-    let arrow_width = 48.0;
+    let compact = width < 130.0;
+    let arrow_width = if compact { 28.0 } else { 48.0 };
     let arrow_x = x + width - arrow_width;
     let surface = if active { 0xE52B78B8 } else { 0xB8323944 };
     let detail_surface = if active { 0xD51B659F } else { 0xA047505D };
-    canvas.rounded_rect_f(x, y, width, height, 17.0, surface);
-    canvas.rounded_rect_f(arrow_x, y, arrow_width, height, 17.0, detail_surface);
+    let radius = if compact { 13.0 } else { 17.0 };
 
-    font.draw_text(canvas, x + 14.0, y + 28.0, title, colors.text, 15.0);
-    font.draw_text(
-        canvas,
-        x + 14.0,
-        y + 49.0,
-        &truncate_label(status, 14),
-        colors.text_muted,
-        10.0,
-    );
-    font.draw_text(canvas, arrow_x + 17.0, y + 41.0, "›", colors.text, 19.0);
+    canvas.rounded_rect_f(x, y, width, height, radius, surface);
+    canvas.rounded_rect_f(arrow_x, y, arrow_width, height, radius, detail_surface);
+
+    if compact {
+        font.draw_text(canvas, x + 8.0, y + 21.0, title, colors.text, 11.0);
+        font.draw_text(
+            canvas,
+            x + 8.0,
+            y + 39.0,
+            &truncate_label(status, 10),
+            colors.text_muted,
+            8.0,
+        );
+        font.draw_text(canvas, arrow_x + 9.0, y + 34.0, "›", colors.text, 15.0);
+    } else {
+        font.draw_text(canvas, x + 14.0, y + 28.0, title, colors.text, 15.0);
+        font.draw_text(
+            canvas,
+            x + 14.0,
+            y + 49.0,
+            &truncate_label(status, 14),
+            colors.text_muted,
+            10.0,
+        );
+        font.draw_text(canvas, arrow_x + 17.0, y + 41.0, "›", colors.text, 19.0);
+    }
+
+    let _ = height;
 }
 
 pub fn hit_test(
@@ -1278,7 +1355,21 @@ pub fn hit_test(
         }
 
         match expanded {
-            ConnectivityPanel::Wifi | ConnectivityPanel::Bluetooth => {
+            ConnectivityPanel::Wifi => {
+                if (260.0..336.0).contains(&x) && (88.0..116.0).contains(&y) {
+                    return Some(ControlAction::RefreshConnectivity);
+                }
+
+                if (32.0..344.0).contains(&x) {
+                    for (index, network) in state.wifi_networks.iter().take(6).enumerate() {
+                        let row_y = 164.0 + index as f64 * 46.0;
+                        if (row_y..row_y + 40.0).contains(&y) && !network.connected {
+                            return Some(ControlAction::ConnectWifi(network.ssid.clone()));
+                        }
+                    }
+                }
+            }
+            ConnectivityPanel::Bluetooth => {
                 if (260.0..336.0).contains(&x) && (88.0..116.0).contains(&y) {
                     return Some(ControlAction::RefreshConnectivity);
                 }
@@ -1360,20 +1451,44 @@ pub fn hit_test(
         return None;
     }
 
-    if (16.0..182.0).contains(&x) && (72.0..138.0).contains(&y) {
-        return Some(if x >= 134.0 {
-            ControlAction::OpenWifiDetails
-        } else {
-            ControlAction::ToggleWifi
-        });
-    }
+    if !state.ethernet_devices.is_empty() {
+        if (72.0..126.0).contains(&y) {
+            if (16.0..124.0).contains(&x) {
+                return Some(if x >= 96.0 {
+                    ControlAction::OpenWifiDetails
+                } else {
+                    ControlAction::ToggleWifi
+                });
+            }
 
-    if (194.0..360.0).contains(&x) && (72.0..138.0).contains(&y) {
-        return Some(if x >= 312.0 {
-            ControlAction::OpenBluetoothDetails
-        } else {
-            ControlAction::ToggleBluetooth
-        });
+            if (132.0..240.0).contains(&x) {
+                return Some(if x >= 212.0 {
+                    ControlAction::OpenBluetoothDetails
+                } else {
+                    ControlAction::ToggleBluetooth
+                });
+            }
+
+            if (248.0..360.0).contains(&x) {
+                return Some(ControlAction::RefreshConnectivity);
+            }
+        }
+    } else {
+        if (16.0..182.0).contains(&x) && (72.0..138.0).contains(&y) {
+            return Some(if x >= 134.0 {
+                ControlAction::OpenWifiDetails
+            } else {
+                ControlAction::ToggleWifi
+            });
+        }
+
+        if (194.0..360.0).contains(&x) && (72.0..138.0).contains(&y) {
+            return Some(if x >= 312.0 {
+                ControlAction::OpenBluetoothDetails
+            } else {
+                ControlAction::ToggleBluetooth
+            });
+        }
     }
 
     let output_y = 154.0_f64;

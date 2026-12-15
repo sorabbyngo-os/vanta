@@ -24,6 +24,13 @@ pub struct BluetoothDevice {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EthernetDevice {
+    pub interface: String,
+    pub carrier_connected: bool,
+    pub activated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyboardBacklightState {
     pub device: String,
@@ -50,11 +57,13 @@ pub struct ControlState {
     pub keyboard_backlight: Option<KeyboardBacklightState>,
     pub wifi_networks: Vec<WifiNetwork>,
     pub bluetooth_devices: Vec<BluetoothDevice>,
+    pub ethernet_devices: Vec<EthernetDevice>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlCommand {
     SetWifiEnabled(bool),
+    ConnectWifi(String),
     SetBluetoothEnabled(bool),
     SetBrightnessPercent(u32),
     SetKeyboardBacklight(u32),
@@ -93,6 +102,7 @@ impl ControlState {
             keyboard_backlight: read_keyboard_backlight(),
             wifi_networks: Vec::new(),
             bluetooth_devices: Vec::new(),
+            ethernet_devices: Vec::new(),
         }
     }
 
@@ -100,6 +110,7 @@ impl ControlState {
         let mut next = Self::read();
         next.wifi_networks = self.wifi_networks.clone();
         next.bluetooth_devices = self.bluetooth_devices.clone();
+        next.ethernet_devices = self.ethernet_devices.clone();
         next.audio_muted = self.audio_muted;
         next.volume = self.volume;
         next.system_volume_percent = self.system_volume_percent;
@@ -132,41 +143,38 @@ impl ControlState {
     }
 
     pub fn perform(&mut self, command: ControlCommand) -> Result<(), String> {
-        let result = match command {
+        let result = match &command {
             ControlCommand::SetWifiEnabled(enabled) => {
-                let target = if enabled { "on" } else { "off" };
+                let target = if *enabled { "on" } else { "off" };
                 run_command("nmcli", &["radio", "wifi", target])
             }
+            ControlCommand::ConnectWifi(ssid) => connect_saved_wifi_profile(ssid),
             ControlCommand::SetBluetoothEnabled(enabled) => {
-                let target = if enabled { "on" } else { "off" };
+                let target = if *enabled { "on" } else { "off" };
                 run_command("bluetoothctl", &["power", target])
             }
             ControlCommand::SetBrightnessPercent(percent) => {
-                set_brightness_percent(percent.min(100))
+                set_brightness_percent((*percent).min(100))
             }
             ControlCommand::SetKeyboardBacklight(level) => {
                 let device = self
                     .keyboard_backlight
                     .as_ref()
                     .map(|item| item.device.clone());
-                set_keyboard_backlight_level(device.as_deref(), level)
+                set_keyboard_backlight_level(device.as_deref(), *level)
             }
         };
 
         result?;
-
         self.apply_command_state(command);
         Ok(())
     }
 
     fn apply_command_state(&mut self, command: ControlCommand) {
         match command {
-            ControlCommand::SetWifiEnabled(enabled) => {
-                self.wifi_enabled = enabled;
-            }
-            ControlCommand::SetBluetoothEnabled(enabled) => {
-                self.bluetooth_powered = enabled;
-            }
+            ControlCommand::SetWifiEnabled(enabled) => self.wifi_enabled = enabled,
+            ControlCommand::ConnectWifi(_) => {}
+            ControlCommand::SetBluetoothEnabled(enabled) => self.bluetooth_powered = enabled,
             ControlCommand::SetBrightnessPercent(percent) => {
                 self.brightness_percent = Some(percent.min(100));
             }
@@ -177,6 +185,52 @@ impl ControlState {
             }
         }
     }
+}
+
+fn connect_saved_wifi_profile(ssid: &str) -> Result<(), String> {
+    let profiles = command_text(
+        "nmcli",
+        &[
+            "--terse",
+            "--escape",
+            "yes",
+            "--fields",
+            "UUID,TYPE",
+            "connection",
+            "show",
+        ],
+    )
+    .ok_or_else(|| "Unable to list saved NetworkManager profiles".to_owned())?;
+
+    for line in profiles.lines() {
+        let fields = split_nmcli_fields(line);
+        if fields.len() < 2 || fields[1].trim() != "802-11-wireless" {
+            continue;
+        }
+
+        let uuid = fields[0].trim();
+        if uuid.is_empty() {
+            continue;
+        }
+
+        let saved_ssid = command_text(
+            "nmcli",
+            &[
+                "-g",
+                "802-11-wireless.ssid",
+                "connection",
+                "show",
+                "uuid",
+                uuid,
+            ],
+        );
+
+        if saved_ssid.as_deref().map(str::trim) == Some(ssid) {
+            return run_command("nmcli", &["connection", "up", "uuid", uuid]);
+        }
+    }
+
+    Err("No saved Wi-Fi profile exists for this network".to_owned())
 }
 
 fn split_nmcli_fields(line: &str) -> Vec<String> {

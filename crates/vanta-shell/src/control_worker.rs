@@ -75,6 +75,7 @@ impl ControlWorker {
 
     pub fn perform(&self, action: ControlAction) -> Result<(), String> {
         let request = match action {
+            ControlAction::ConnectWifi(ssid) => Some(ControlRequest::ConnectWifi { ssid }),
             ControlAction::ToggleWifi => {
                 let state = self
                     .latest_state
@@ -185,6 +186,7 @@ fn state_from_snapshot(snapshot: ControlSnapshot) -> ControlState {
         keyboard_backlight: snapshot.controls.keyboard_backlight,
         wifi_networks: snapshot.controls.wifi_networks,
         bluetooth_devices: snapshot.controls.bluetooth_devices,
+        ethernet_devices: snapshot.controls.ethernet_devices,
     }
 }
 

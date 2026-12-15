@@ -632,6 +632,7 @@ mod tests {
                 keyboard_backlight: None,
                 wifi_networks: Vec::new(),
                 bluetooth_devices: Vec::new(),
+                ethernet_devices: Vec::new(),
             },
             audio: vanta_controls::audio::AudioSnapshot {
                 master_percent: 100,

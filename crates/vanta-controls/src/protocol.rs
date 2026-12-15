@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audio::AudioSnapshot,
-    controls::{BluetoothDevice, ControlState, KeyboardBacklightState, WifiNetwork},
+    controls::{
+        BluetoothDevice, ControlState, EthernetDevice, KeyboardBacklightState, WifiNetwork,
+    },
 };
 
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -20,6 +22,7 @@ pub struct ControlStateSnapshot {
     pub keyboard_backlight: Option<KeyboardBacklightState>,
     pub wifi_networks: Vec<WifiNetwork>,
     pub bluetooth_devices: Vec<BluetoothDevice>,
+    pub ethernet_devices: Vec<EthernetDevice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +42,7 @@ impl ControlSnapshot {
                 keyboard_backlight: state.keyboard_backlight.clone(),
                 wifi_networks: state.wifi_networks.clone(),
                 bluetooth_devices: state.bluetooth_devices.clone(),
+                ethernet_devices: state.ethernet_devices.clone(),
             },
             audio,
         }
@@ -61,6 +65,7 @@ pub enum ControlRequest {
     Subscribe { visible: bool },
     Unsubscribe,
     SetWifiEnabled { enabled: bool },
+    ConnectWifi { ssid: String },
     SetBluetoothEnabled { enabled: bool },
     SetMasterVolumePercent { percent: u32 },
     SetOutputVolumePercent { percent: u32 },
@@ -98,6 +103,11 @@ impl ControlRequestEnvelope {
         }
 
         match &self.request {
+            ControlRequest::ConnectWifi { ssid }
+                if ssid.is_empty() || ssid.len() > 32 || ssid.chars().any(char::is_control) =>
+            {
+                Err("invalid Wi-Fi SSID".to_owned())
+            }
             ControlRequest::SetMasterVolumePercent { percent }
             | ControlRequest::SetBrightnessPercent { percent }
                 if *percent > 100 =>
@@ -241,6 +251,29 @@ mod tests {
         assert!(envelope(ControlRequest::SetSourceMuted {
             source_name: "bad\nsource".to_owned(),
             muted: true,
+        })
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn validates_wifi_ssids() {
+        assert!(envelope(ControlRequest::ConnectWifi {
+            ssid: "Office WiFi".to_owned(),
+        })
+        .validate()
+        .is_ok());
+
+        for ssid in ["", "bad\nssid"] {
+            assert!(envelope(ControlRequest::ConnectWifi {
+                ssid: ssid.to_owned(),
+            })
+            .validate()
+            .is_err());
+        }
+
+        assert!(envelope(ControlRequest::ConnectWifi {
+            ssid: "x".repeat(33),
         })
         .validate()
         .is_err());

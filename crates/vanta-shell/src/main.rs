@@ -1026,6 +1026,7 @@ impl VantaShell {
             Some(
                 action @ (render::quick_settings::ControlAction::ToggleWifi
                 | render::quick_settings::ControlAction::ToggleBluetooth
+                | render::quick_settings::ControlAction::ConnectWifi(_)
                 | render::quick_settings::ControlAction::ToggleMute
                 | render::quick_settings::ControlAction::SetVolumePercent(_)
                 | render::quick_settings::ControlAction::SetSystemVolumePercent(_)
