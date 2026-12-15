@@ -86,6 +86,16 @@ impl WellbeingService {
     ) -> Option<ActivityTransition> {
         let was_active = self.tracker.state().account_activity == AccountActivity::Active;
 
+        // Successful observations must never move the monotonic timeline
+        // backwards. Ignore stale snapshots without changing service state.
+        if !matches!(event, LogindEvent::Degraded { .. })
+            && self
+                .last_trustworthy_sample
+                .is_some_and(|last| sample.monotonic_seconds < last.monotonic_seconds)
+        {
+            return None;
+        }
+
         if matches!(event, LogindEvent::Degraded { .. }) {
             if was_active {
                 if let Some(last) = self.last_trustworthy_sample {
@@ -209,6 +219,50 @@ mod tests {
 
         service.apply_event(&event(false), sample(10, 100));
         service.apply_event(&event(false), sample(20, 100));
+        service.apply_event(
+            &LogindEvent::Degraded {
+                reason: "test disconnect".into(),
+            },
+            sample(30, 100),
+        );
+
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&10));
+        assert_eq!(
+            service.activity_state().tracking_status,
+            TrackingStatus::Degraded
+        );
+    }
+
+    #[test]
+    fn ignores_out_of_order_snapshot_without_changing_activity_state() {
+        let mut service = WellbeingService::new();
+
+        service.apply_event(&event(false), sample(10, 100));
+        service.apply_event(&event(false), sample(20, 100));
+        let transition = service.apply_event(&event(true), sample(15, 100));
+
+        assert!(transition.is_none());
+        assert_eq!(
+            service.activity_state().account_activity,
+            AccountActivity::Active
+        );
+        assert!(service.daily_usage_seconds().is_empty());
+
+        service.apply_event(&event(true), sample(30, 100));
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&20));
+        assert_eq!(
+            service.activity_state().account_activity,
+            AccountActivity::Idle
+        );
+    }
+
+    #[test]
+    fn out_of_order_snapshot_does_not_move_degradation_cutoff_backwards() {
+        let mut service = WellbeingService::new();
+
+        service.apply_event(&event(false), sample(10, 100));
+        service.apply_event(&event(false), sample(20, 100));
+        service.apply_event(&event(false), sample(15, 100));
         service.apply_event(
             &LogindEvent::Degraded {
                 reason: "test disconnect".into(),
