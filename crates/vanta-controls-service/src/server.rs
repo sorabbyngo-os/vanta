@@ -474,6 +474,12 @@ fn process_request(
     }
 }
 
+fn has_visible_subscriber(clients: &[ClientConnection]) -> bool {
+    clients
+        .iter()
+        .any(|client| client.subscribed && client.visible)
+}
+
 fn broadcast_state(clients: &mut [ClientConnection], snapshot: &ControlSnapshot) {
     let message = ControlServerMessage::StateChanged {
         snapshot: snapshot.clone(),
@@ -560,9 +566,7 @@ pub fn run_server() -> io::Result<()> {
             broadcast_state(&mut clients, &snapshot);
         }
 
-        let visible_subscriber = clients
-            .iter()
-            .any(|client| client.subscribed && client.visible);
+        let visible_subscriber = has_visible_subscriber(&clients);
 
         if visible_subscriber && last_refresh.elapsed() >= Duration::from_millis(750) {
             match backend.refresh() {
@@ -853,6 +857,50 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
         assert_eq!(client.output.len(), MAX_OUTBOUND_MESSAGES);
+    }
+
+    fn client_with_visibility(subscribed: bool, visible: bool) -> ClientConnection {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let mut client = ClientConnection::new(stream).unwrap();
+        client.subscribed = subscribed;
+        client.visible = visible;
+        client
+    }
+
+    #[test]
+    fn hidden_subscriber_does_not_activate_periodic_polling() {
+        let clients = vec![client_with_visibility(true, false)];
+        assert!(!has_visible_subscriber(&clients));
+    }
+
+    #[test]
+    fn visible_subscriber_activates_periodic_polling() {
+        let clients = vec![client_with_visibility(true, true)];
+        assert!(has_visible_subscriber(&clients));
+    }
+
+    #[test]
+    fn hidden_client_does_not_override_another_visible_client() {
+        let clients = vec![
+            client_with_visibility(true, false),
+            client_with_visibility(true, true),
+        ];
+        assert!(has_visible_subscriber(&clients));
+    }
+
+    #[test]
+    fn polling_stops_when_last_visible_client_unsubscribes() {
+        let mut clients = vec![
+            client_with_visibility(true, false),
+            client_with_visibility(true, true),
+        ];
+
+        assert!(has_visible_subscriber(&clients));
+
+        clients[1].subscribed = false;
+        clients[1].visible = false;
+
+        assert!(!has_visible_subscriber(&clients));
     }
 
     #[test]
