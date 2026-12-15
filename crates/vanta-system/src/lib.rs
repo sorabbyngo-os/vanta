@@ -31,6 +31,7 @@ pub struct ServiceInfo {
 
 pub mod bluetooth;
 pub mod bluetooth_events;
+pub mod logind;
 pub mod network;
 pub mod power;
 pub mod storage;
