@@ -671,16 +671,26 @@ pub fn spawn_network_monitor() -> Result<std::sync::mpsc::Receiver<NetworkEvent>
     thread::Builder::new()
         .name("vanta-network-events".into())
         .spawn(move || {
-            let result = zbus::block_on(async {
-                let connection = Connection::system()
-                    .await
-                    .map_err(|error| format!("Network event D-Bus connection: {error}"))?;
+            let mut retry_delay = std::time::Duration::from_secs(1);
 
-                run_network_monitor(&connection, &sender).await
-            });
+            loop {
+                let result = zbus::block_on(async {
+                    let connection = Connection::system()
+                        .await
+                        .map_err(|error| format!("Network event D-Bus connection: {error}"))?;
 
-            if let Err(error) = result {
-                let _ = sender.send(NetworkEvent::MonitorError { message: error });
+                    run_network_monitor(&connection, &sender).await
+                });
+
+                let message = match result {
+                    Ok(()) => "Network monitor stopped unexpectedly".to_string(),
+                    Err(error) => format!("Network monitor disconnected: {error}"),
+                };
+
+                let _ = sender.send(NetworkEvent::MonitorError { message });
+
+                thread::sleep(retry_delay);
+                retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(30));
             }
         })
         .map_err(|error| format!("Could not start network event thread: {error}"))?;

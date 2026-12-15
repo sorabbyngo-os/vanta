@@ -370,16 +370,26 @@ pub fn spawn_bluetooth_monitor() -> Result<std::sync::mpsc::Receiver<BluetoothEv
     thread::Builder::new()
         .name("vanta-bluetooth-events".into())
         .spawn(move || {
-            let result = zbus::block_on(async {
-                let connection = Connection::system()
-                    .await
-                    .map_err(|error| format!("Bluetooth event D-Bus connection: {error}"))?;
+            let mut retry_delay = std::time::Duration::from_secs(1);
 
-                run_bluetooth_monitor(&connection, &sender).await
-            });
+            loop {
+                let result = zbus::block_on(async {
+                    let connection = Connection::system()
+                        .await
+                        .map_err(|error| format!("Bluetooth event D-Bus connection: {error}"))?;
 
-            if let Err(error) = result {
-                let _ = sender.send(BluetoothEvent::MonitorError { message: error });
+                    run_bluetooth_monitor(&connection, &sender).await
+                });
+
+                let message = match result {
+                    Ok(()) => "Bluetooth monitor stopped unexpectedly".to_string(),
+                    Err(error) => format!("Bluetooth monitor disconnected: {error}"),
+                };
+
+                let _ = sender.send(BluetoothEvent::MonitorError { message });
+
+                thread::sleep(retry_delay);
+                retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(30));
             }
         })
         .map_err(|error| format!("Could not start Bluetooth event thread: {error}"))?;
@@ -672,7 +682,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn stale_subscription_cannot_schedule_retry() {
         let mut registry = ObjectRegistry::new();
         let object_key = key();
@@ -713,6 +722,7 @@ mod tests {
         assert!(registry.retry_due(&object_key, ticket).is_none());
     }
 
+    #[test]
     fn successful_subscription_resets_backoff() {
         let mut registry = ObjectRegistry::new();
         let object_key = key();
