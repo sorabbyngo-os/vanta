@@ -16,7 +16,7 @@ impl Default for BreakConfig {
         Self {
             enabled: false,
             interval_seconds: 20 * 60,
-            duration_seconds: 20,
+            duration_seconds: 10 * 60,
         }
     }
 }
@@ -33,8 +33,9 @@ impl BreakConfig {
     }
 }
 
-/// Uses monotonic seconds. A due break completes automatically only after
-/// an uninterrupted idle period of the configured duration.
+/// Uses monotonic seconds. Any uninterrupted idle period of the configured
+/// duration automatically satisfies the break, even if it starts before the
+/// reminder interval expires.
 #[derive(Debug, Clone)]
 pub struct BreakScheduler {
     config: BreakConfig,
@@ -79,11 +80,14 @@ impl BreakScheduler {
         if !self.config.enabled {
             return;
         }
-        if self.state == BreakState::InBreak || self.next_due_at.is_some_and(|due| now >= due) {
-            self.state = BreakState::BreakDue;
+
+        // Account for the final idle seconds before ending the idle period.
+        self.update(now);
+        self.state = if matches!(self.state, BreakState::InBreak | BreakState::BreakDue) {
+            BreakState::BreakDue
         } else {
-            self.state = BreakState::Active;
-        }
+            BreakState::Active
+        };
         self.idle_since = None;
     }
 
@@ -93,15 +97,15 @@ impl BreakScheduler {
             return self.state;
         }
 
-        if self.state == BreakState::InBreak {
-            if self
-                .idle_since
-                .is_some_and(|start| now.saturating_sub(start) >= self.config.duration_seconds)
-            {
-                self.state = BreakState::Active;
-                self.idle_since = None;
-                self.next_due_at = Some(now.saturating_add(self.config.interval_seconds));
-            }
+        // A qualifying idle period satisfies the break independently of the
+        // reminder deadline. This also handles idle periods that began early.
+        if self
+            .idle_since
+            .is_some_and(|start| now.saturating_sub(start) >= self.config.duration_seconds)
+        {
+            self.state = BreakState::Active;
+            self.idle_since = None;
+            self.next_due_at = Some(now.saturating_add(self.config.interval_seconds));
             return self.state;
         }
 
@@ -139,7 +143,17 @@ mod tests {
     }
 
     #[test]
-    fn uninterrupted_idle_completes_due_break() {
+    fn uninterrupted_idle_satisfies_break_before_reminder_is_due() {
+        let mut schedule = BreakScheduler::new(config(), 100);
+        schedule.on_idle(590);
+        assert_eq!(schedule.state(), BreakState::Idle);
+        assert_eq!(schedule.update(609), BreakState::Idle);
+        assert_eq!(schedule.update(610), BreakState::Active);
+        assert_eq!(schedule.next_due_at(), Some(1_210));
+    }
+
+    #[test]
+    fn uninterrupted_idle_satisfies_break_after_reminder_is_due() {
         let mut schedule = BreakScheduler::new(config(), 100);
         schedule.update(700);
         schedule.on_idle(710);
@@ -150,12 +164,21 @@ mod tests {
     }
 
     #[test]
-    fn activity_interrupts_due_break() {
+    fn activity_interrupts_idle_and_leaves_due_break_pending() {
         let mut schedule = BreakScheduler::new(config(), 100);
         schedule.update(700);
         schedule.on_idle(710);
         schedule.on_activity(725);
         assert_eq!(schedule.state(), BreakState::BreakDue);
         assert_eq!(schedule.update(900), BreakState::BreakDue);
+    }
+
+    #[test]
+    fn activity_after_full_idle_duration_does_not_undo_completed_break() {
+        let mut schedule = BreakScheduler::new(config(), 100);
+        schedule.on_idle(590);
+        schedule.on_activity(610);
+        assert_eq!(schedule.state(), BreakState::Active);
+        assert_eq!(schedule.next_due_at(), Some(1_210));
     }
 }

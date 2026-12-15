@@ -47,7 +47,11 @@ impl DailyLimitConfig {
         if used_seconds >= self.daily_limit_seconds {
             return LimitState::Reached;
         }
-        if used_seconds >= self.daily_limit_seconds - self.warning_before_seconds {
+        if used_seconds
+            >= self
+                .daily_limit_seconds
+                .saturating_sub(self.warning_before_seconds)
+        {
             LimitState::Approaching
         } else {
             LimitState::WithinLimit
@@ -70,6 +74,20 @@ mod tests {
         assert_eq!(config.state_at(13_499), LimitState::WithinLimit);
         assert_eq!(config.state_at(13_500), LimitState::Approaching);
         assert_eq!(config.state_at(14_400), LimitState::Reached);
+    }
+
+    #[test]
+    fn oversized_warning_threshold_does_not_underflow() {
+        let config = DailyLimitConfig {
+            enabled: true,
+            daily_limit_seconds: 100,
+            warning_before_seconds: 200,
+            grayscale_enabled: false,
+        };
+
+        assert_eq!(config.state_at(0), LimitState::Approaching);
+        assert_eq!(config.state_at(99), LimitState::Approaching);
+        assert_eq!(config.state_at(100), LimitState::Reached);
     }
 
     #[test]
