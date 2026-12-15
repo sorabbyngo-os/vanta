@@ -989,6 +989,13 @@ impl VantaShell {
                 }
                 self.request_quick_settings_redraw();
             }
+            Some(render::quick_settings::ControlAction::OpenEthernetDetails) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Ethernet;
+                if let Err(error) = self.control_worker.refresh_connectivity() {
+                    eprintln!("vanta-shell: cannot queue Ethernet refresh: {error}");
+                }
+                self.request_quick_settings_redraw();
+            }
             Some(render::quick_settings::ControlAction::OpenAudio) => {
                 self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Audio;
                 self.request_quick_settings_redraw();
@@ -2291,6 +2298,7 @@ impl PointerHandler for VantaShell {
                             | render::quick_settings::ControlAction::SwitchWorkspace(_)
                             | render::quick_settings::ControlAction::OpenWifiDetails
                             | render::quick_settings::ControlAction::OpenBluetoothDetails
+                            | render::quick_settings::ControlAction::OpenEthernetDetails
                             | render::quick_settings::ControlAction::OpenBrightness
                             | render::quick_settings::ControlAction::OpenAppearance
                             | render::quick_settings::ControlAction::OpenKeyboardBacklight

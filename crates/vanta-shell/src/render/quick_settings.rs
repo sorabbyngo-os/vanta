@@ -8,6 +8,7 @@ pub enum ConnectivityPanel {
     None,
     Wifi,
     Bluetooth,
+    Ethernet,
     Appearance,
     KeyboardBacklight,
     Power,
@@ -26,6 +27,7 @@ pub enum ControlAction {
     ToggleBluetooth,
     OpenWifiDetails,
     OpenBluetoothDetails,
+    OpenEthernetDetails,
     OpenAppearance,
     OpenKeyboardBacklight,
     OpenPower,
@@ -332,6 +334,44 @@ pub fn draw(
                     colors.text_muted,
                     10.0,
                 );
+            }
+            ConnectivityPanel::Ethernet => {
+                font.draw_text(canvas, 36.0, 132.0, "WIRED NETWORK", colors.text_muted, 9.0);
+                canvas.rounded_rect_f(260.0, 88.0, 76.0, 28.0, 14.0, colors.quick_active);
+                font.draw_text(canvas, 278.0, 106.0, "Refresh", colors.text, 10.0);
+
+                if state.ethernet_devices.is_empty() {
+                    font.draw_text(
+                        canvas,
+                        36.0,
+                        176.0,
+                        "No Ethernet interfaces detected.",
+                        colors.text,
+                        10.0,
+                    );
+                } else {
+                    for (index, device) in state.ethernet_devices.iter().take(6).enumerate() {
+                        let y = 154.0 + index as f32 * 58.0;
+                        let status = if device.activated && device.carrier_connected {
+                            "Connected"
+                        } else if device.activated {
+                            "Cable unplugged"
+                        } else {
+                            "Disconnected"
+                        };
+
+                        canvas.rounded_rect_f(32.0, y, 312.0, 48.0, 12.0, colors.quick_card);
+                        font.draw_text(
+                            canvas,
+                            44.0,
+                            y + 19.0,
+                            &truncate_label(&device.interface, 34),
+                            colors.text,
+                            10.0,
+                        );
+                        font.draw_text(canvas, 44.0, y + 36.0, status, colors.text_muted, 9.0);
+                    }
+                }
             }
             ConnectivityPanel::KeyboardBacklight => {
                 if let Some(backlight) = &state.keyboard_backlight {
@@ -787,6 +827,7 @@ fn draw_feature_popup(
     let title = match expanded {
         ConnectivityPanel::Wifi => "Wi-Fi",
         ConnectivityPanel::Bluetooth => "Bluetooth",
+        ConnectivityPanel::Ethernet => "Ethernet",
         ConnectivityPanel::Appearance => "Appearance",
         ConnectivityPanel::KeyboardBacklight => "Keyboard backlight",
         ConnectivityPanel::Power => "Power",
@@ -1174,6 +1215,7 @@ fn draw_feature_popup(
                 10.0,
             );
         }
+        ConnectivityPanel::Ethernet => {}
         ConnectivityPanel::None | ConnectivityPanel::Workspaces => {}
     }
 }
@@ -1374,6 +1416,11 @@ pub fn hit_test(
                     return Some(ControlAction::RefreshConnectivity);
                 }
             }
+            ConnectivityPanel::Ethernet => {
+                if (260.0..336.0).contains(&x) && (88.0..116.0).contains(&y) {
+                    return Some(ControlAction::RefreshConnectivity);
+                }
+            }
             ConnectivityPanel::KeyboardBacklight => {
                 if let Some(backlight) = &state.keyboard_backlight {
                     let low = (backlight.maximum / 2).max(1);
@@ -1470,7 +1517,7 @@ pub fn hit_test(
             }
 
             if (248.0..360.0).contains(&x) {
-                return Some(ControlAction::RefreshConnectivity);
+                return Some(ControlAction::OpenEthernetDetails);
             }
         }
     } else {
