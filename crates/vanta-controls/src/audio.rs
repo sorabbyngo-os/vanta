@@ -126,7 +126,7 @@ impl AudioController {
 
             seen.insert(id, ());
             let channel_map = entry.get("channel_map").and_then(Value::as_str);
-            apply_stream_gain(id, baseline, gain, channel_map)?;
+            apply_stream_gain(id, baseline, &channels, gain, channel_map)?;
         }
 
         self.streams.retain(|id, _| seen.contains_key(id));
@@ -380,14 +380,11 @@ fn reconcile_external_change(baseline: &mut StreamBaseline, observed: &BTreeMap<
         .retain(|name, _| observed.contains_key(name));
 }
 
-fn apply_stream_gain(
-    id: u32,
-    baseline: &mut StreamBaseline,
+fn stream_volume_targets(
+    baseline: &StreamBaseline,
     gain: f64,
     channel_map: Option<&str>,
-) -> Result<(), String> {
-    let mut args = vec!["set-sink-input-volume".to_owned(), id.to_string()];
-
+) -> Vec<(String, u32)> {
     // Follow PulseAudio's channel-map order rather than BTreeMap order.
     let mut ordered_channels: Vec<&str> = channel_map
         .unwrap_or_default()
@@ -402,11 +399,40 @@ fn apply_stream_gain(
         }
     }
 
-    for channel in ordered_channels {
-        let original = baseline.channels[channel];
-        let percent = (original * gain * 100.0).round().clamp(0.0, 150.0);
-        args.push(format!("{percent:.0}%"));
+    ordered_channels
+        .into_iter()
+        .map(|channel| {
+            let original = baseline.channels[channel];
+            let percent = (original * gain * 100.0).round().clamp(0.0, 150.0) as u32;
+            (channel.to_owned(), percent)
+        })
+        .collect()
+}
+
+fn stream_volumes_match(observed: &BTreeMap<String, f64>, targets: &[(String, u32)]) -> bool {
+    targets.iter().all(|(channel, target)| {
+        observed
+            .get(channel)
+            .is_some_and(|current| (current * 100.0).round() as u32 == *target)
+    })
+}
+
+fn apply_stream_gain(
+    id: u32,
+    baseline: &mut StreamBaseline,
+    observed: &BTreeMap<String, f64>,
+    gain: f64,
+    channel_map: Option<&str>,
+) -> Result<(), String> {
+    let targets = stream_volume_targets(baseline, gain, channel_map);
+
+    if stream_volumes_match(observed, &targets) {
+        baseline.last_gain = gain;
+        return Ok(());
     }
+
+    let mut args = vec!["set-sink-input-volume".to_owned(), id.to_string()];
+    args.extend(targets.iter().map(|(_, percent)| format!("{percent}%")));
 
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_pactl_status(&refs)?;
@@ -438,6 +464,60 @@ fn run_pactl_status(args: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_stream_baseline() -> StreamBaseline {
+        StreamBaseline {
+            identity: "test-stream".to_owned(),
+            channels: BTreeMap::from([
+                ("front-left".to_owned(), 0.5),
+                ("front-right".to_owned(), 0.75),
+            ]),
+            last_gain: 1.0,
+        }
+    }
+
+    #[test]
+    fn stream_volume_targets_follow_channel_map_order() {
+        let baseline = test_stream_baseline();
+
+        let targets = stream_volume_targets(&baseline, 0.5, Some("front-right,front-left"));
+
+        assert_eq!(
+            targets,
+            vec![
+                ("front-right".to_owned(), 38),
+                ("front-left".to_owned(), 25),
+            ]
+        );
+    }
+
+    #[test]
+    fn unchanged_stream_volumes_match_targets() {
+        let observed = BTreeMap::from([
+            ("front-left".to_owned(), 0.25),
+            ("front-right".to_owned(), 0.375),
+        ]);
+        let targets = vec![
+            ("front-left".to_owned(), 25),
+            ("front-right".to_owned(), 38),
+        ];
+
+        assert!(stream_volumes_match(&observed, &targets));
+    }
+
+    #[test]
+    fn changed_stream_volume_does_not_match_targets() {
+        let observed = BTreeMap::from([
+            ("front-left".to_owned(), 0.25),
+            ("front-right".to_owned(), 0.40),
+        ]);
+        let targets = vec![
+            ("front-left".to_owned(), 25),
+            ("front-right".to_owned(), 38),
+        ];
+
+        assert!(!stream_volumes_match(&observed, &targets));
+    }
 
     #[test]
     fn parses_stereo_channel_volumes() {
