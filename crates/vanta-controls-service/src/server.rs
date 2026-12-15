@@ -556,6 +556,10 @@ pub fn run_server() -> io::Result<()> {
             broadcast_state(&mut clients, &snapshot);
         }
 
+        if let Some(snapshot) = backend.refresh_network_events() {
+            broadcast_state(&mut clients, &snapshot);
+        }
+
         let visible_subscriber = clients
             .iter()
             .any(|client| client.subscribed && client.visible);

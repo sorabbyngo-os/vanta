@@ -1,5 +1,7 @@
+use std::sync::mpsc::{Receiver, TryRecvError};
+
 use vanta_system::{
-    network::{NetworkDeviceState, NetworkDeviceType},
+    network::{NetworkDeviceState, NetworkDeviceType, NetworkEvent},
     SystemBus,
 };
 
@@ -15,6 +17,7 @@ pub struct ControlBackend {
     audio: AudioController,
     audio_snapshot: AudioSnapshot,
     system_bus: Option<SystemBus>,
+    network_events: Option<Receiver<NetworkEvent>>,
 }
 
 impl ControlBackend {
@@ -28,11 +31,17 @@ impl ControlBackend {
             active_streams: audio.stream_count(),
         };
 
+        let system_bus = SystemBus::connect().ok();
+        let network_events = system_bus
+            .as_ref()
+            .and_then(|bus| bus.subscribe_network_events().ok());
+
         let mut backend = Self {
             state: ControlState::read(),
             audio,
             audio_snapshot,
-            system_bus: SystemBus::connect().ok(),
+            system_bus,
+            network_events,
         };
 
         if let Err(error) = backend.refresh_audio_state() {
@@ -40,6 +49,50 @@ impl ControlBackend {
         }
 
         backend
+    }
+
+    pub fn refresh_network_events(&mut self) -> Option<ControlSnapshot> {
+        let mut ethernet_changed = false;
+        let mut disconnected = false;
+
+        if let Some(receiver) = &self.network_events {
+            loop {
+                match receiver.try_recv() {
+                    Ok(event) => match event {
+                        NetworkEvent::ManagerStateChanged { .. }
+                        | NetworkEvent::DeviceAdded { .. }
+                        | NetworkEvent::DeviceRemoved { .. }
+                        | NetworkEvent::DeviceStateChanged { .. }
+                        | NetworkEvent::EthernetCarrierChanged { .. } => {
+                            ethernet_changed = true;
+                        }
+                        NetworkEvent::MonitorError { message } => {
+                            eprintln!("controls: network monitor: {message}");
+                        }
+                        _ => {}
+                    },
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if disconnected {
+            self.network_events = None;
+        }
+
+        if !ethernet_changed {
+            return None;
+        }
+
+        let previous = self.current_snapshot();
+        self.refresh_ethernet_state();
+        let current = self.current_snapshot();
+
+        (current != previous).then_some(current)
     }
 
     pub fn refresh(&mut self) -> Result<Option<ControlSnapshot>, String> {
