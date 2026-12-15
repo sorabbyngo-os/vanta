@@ -295,6 +295,37 @@ mod tests {
     }
 
     #[test]
+    fn excludes_suspended_time_and_resumes_active_usage_after_sleep() {
+        let mut service = WellbeingService::new();
+
+        service.apply_event(&event(false), sample(10, 100));
+
+        let mut sleeping_snapshot = snapshot(false);
+        sleeping_snapshot.preparing_for_sleep = true;
+        service.apply_event(&LogindEvent::Snapshot(sleeping_snapshot), sample(30, 100));
+
+        assert_eq!(
+            service.activity_state().account_activity,
+            AccountActivity::Suspended
+        );
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&20));
+
+        service.apply_event(&LogindEvent::Restored(snapshot(false)), sample(100, 100));
+        assert_eq!(
+            service.activity_state().account_activity,
+            AccountActivity::Active
+        );
+
+        service.apply_event(&event(true), sample(110, 100));
+
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&30));
+        assert_eq!(
+            service.activity_state().account_activity,
+            AccountActivity::Idle
+        );
+    }
+
+    #[test]
     fn restored_activity_starts_a_fresh_interval_without_gap_accounting() {
         let mut service = WellbeingService::new();
 
