@@ -170,17 +170,17 @@ async fn run_monitor(
         }
 
         let snapshot = read_snapshot(connection, config).await?;
-        if previous.as_ref() != Some(&snapshot) {
-            let event = if previous.is_none() && recovering {
-                LogindEvent::Restored(snapshot.clone())
-            } else {
-                LogindEvent::Snapshot(snapshot.clone())
-            };
-            output
-                .send(event)
-                .map_err(|_| "Logind monitor receiver was dropped".to_owned())?;
-            previous = Some(snapshot);
-        }
+        // Emit every successful poll as a heartbeat so consumers can track
+        // the last trustworthy observation even when state is unchanged.
+        let event = if previous.is_none() && recovering {
+            LogindEvent::Restored(snapshot.clone())
+        } else {
+            LogindEvent::Snapshot(snapshot.clone())
+        };
+        output
+            .send(event)
+            .map_err(|_| "Logind monitor receiver was dropped".to_owned())?;
+        previous = Some(snapshot);
         futures_timer::Delay::new(Duration::from_secs(1)).await;
         if shutdown.load(Ordering::Acquire) {
             return Ok(());

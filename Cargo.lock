@@ -2673,6 +2673,15 @@ name = "vanta-wellbeing"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "vanta-system",
+]
+
+[[package]]
+name = "vanta-wellbeing-service"
+version = "0.1.0"
+dependencies = [
+ "vanta-system",
+ "vanta-wellbeing",
 ]
 
 [[package]]

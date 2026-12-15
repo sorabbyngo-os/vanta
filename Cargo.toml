@@ -11,4 +11,5 @@ members = [
     "crates/vanta-controls-client",
     "crates/vanta-controls-service",
     "crates/vanta-wellbeing",
+    "crates/vanta-wellbeing-service",
 ]
