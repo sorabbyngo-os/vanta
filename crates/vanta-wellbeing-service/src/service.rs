@@ -57,13 +57,23 @@ impl WellbeingService {
         &self.daily_usage_seconds
     }
 
-    /// Register a local-day boundary while an interval may be active.
+    /// Register a local-day boundary for the currently active interval.
     ///
-    /// Boundaries must be supplied in strictly increasing monotonic order.
+    /// Boundaries may be reported after a later heartbeat, but their
+    /// monotonic timestamps must be after the interval start and strictly
+    /// increasing relative to previously registered boundaries.
     pub fn record_local_day_boundary(
         &mut self,
         boundary: LocalDayBoundary,
     ) -> Result<(), &'static str> {
+        let Some(interval) = self.active_interval else {
+            return Err("Cannot record a local-day boundary without an active interval");
+        };
+
+        if boundary.monotonic_seconds <= interval.start_monotonic_seconds {
+            return Err("Local-day boundary must be after the active interval start");
+        }
+
         if let Some(previous) = self.pending_day_boundaries.last() {
             if boundary.monotonic_seconds <= previous.monotonic_seconds {
                 return Err("Local-day boundaries must be in increasing monotonic order");
@@ -344,8 +354,40 @@ mod tests {
     }
 
     #[test]
+    fn rejects_day_boundaries_without_an_active_interval() {
+        let mut service = WellbeingService::new();
+
+        assert!(service
+            .record_local_day_boundary(LocalDayBoundary {
+                monotonic_seconds: 20,
+                day_start_unix_seconds: 200,
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn rejects_boundaries_at_or_before_the_active_interval_start() {
+        let mut service = WellbeingService::new();
+        service.apply_event(&event(false), sample(10, 100));
+
+        assert!(service
+            .record_local_day_boundary(LocalDayBoundary {
+                monotonic_seconds: 10,
+                day_start_unix_seconds: 200,
+            })
+            .is_err());
+        assert!(service
+            .record_local_day_boundary(LocalDayBoundary {
+                monotonic_seconds: 9,
+                day_start_unix_seconds: 200,
+            })
+            .is_err());
+    }
+
+    #[test]
     fn rejects_non_increasing_day_boundaries() {
         let mut service = WellbeingService::new();
+        service.apply_event(&event(false), sample(10, 100));
 
         service
             .record_local_day_boundary(LocalDayBoundary {
@@ -360,5 +402,83 @@ mod tests {
                 day_start_unix_seconds: 300,
             })
             .is_err());
+        assert!(service
+            .record_local_day_boundary(LocalDayBoundary {
+                monotonic_seconds: 19,
+                day_start_unix_seconds: 300,
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn accepts_a_boundary_reported_after_a_later_heartbeat() {
+        let mut service = WellbeingService::new();
+
+        service.apply_event(&event(false), sample(10, 100));
+        service.apply_event(&event(false), sample(30, 100));
+
+        service
+            .record_local_day_boundary(LocalDayBoundary {
+                monotonic_seconds: 20,
+                day_start_unix_seconds: 200,
+            })
+            .unwrap();
+
+        service.apply_event(&event(true), sample(40, 200));
+
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&10));
+        assert_eq!(service.daily_usage_seconds().get(&200), Some(&20));
+    }
+
+    #[test]
+    fn midnight_before_suspend_is_accounted_without_counting_sleep() {
+        let mut service = WellbeingService::new();
+
+        service.apply_event(&event(false), sample(10, 100));
+        service
+            .record_local_day_boundary(LocalDayBoundary {
+                monotonic_seconds: 20,
+                day_start_unix_seconds: 200,
+            })
+            .unwrap();
+
+        let mut sleeping_snapshot = snapshot(false);
+        sleeping_snapshot.preparing_for_sleep = true;
+        service.apply_event(&LogindEvent::Snapshot(sleeping_snapshot), sample(30, 200));
+
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&10));
+        assert_eq!(service.daily_usage_seconds().get(&200), Some(&10));
+
+        service.apply_event(&LogindEvent::Restored(snapshot(false)), sample(100, 200));
+        service.apply_event(&event(true), sample(110, 200));
+
+        assert_eq!(service.daily_usage_seconds().get(&200), Some(&20));
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&10));
+    }
+
+    #[test]
+    fn midnight_during_suspend_uses_restored_day_without_sleep_usage() {
+        let mut service = WellbeingService::new();
+
+        service.apply_event(&event(false), sample(10, 100));
+
+        let mut sleeping_snapshot = snapshot(false);
+        sleeping_snapshot.preparing_for_sleep = true;
+        service.apply_event(&LogindEvent::Snapshot(sleeping_snapshot), sample(30, 100));
+
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&20));
+
+        assert!(service
+            .record_local_day_boundary(LocalDayBoundary {
+                monotonic_seconds: 50,
+                day_start_unix_seconds: 200,
+            })
+            .is_err());
+
+        service.apply_event(&LogindEvent::Restored(snapshot(false)), sample(100, 200));
+        service.apply_event(&event(true), sample(110, 200));
+
+        assert_eq!(service.daily_usage_seconds().get(&100), Some(&20));
+        assert_eq!(service.daily_usage_seconds().get(&200), Some(&10));
     }
 }
