@@ -496,8 +496,14 @@ pub fn draw(
         return;
     }
 
+    // Show Ethernet only while at least one wired interface has carrier.
+    let ethernet_connected = state
+        .ethernet_devices
+        .iter()
+        .any(|device| device.activated && device.carrier_connected);
+
     // Connectivity tiles
-    if state.ethernet_devices.is_empty() {
+    if !ethernet_connected {
         draw_connectivity_tile(
             canvas,
             font,
@@ -1215,7 +1221,44 @@ fn draw_feature_popup(
                 10.0,
             );
         }
-        ConnectivityPanel::Ethernet => {}
+        ConnectivityPanel::Ethernet => {
+            font.draw_text(canvas, 36.0, 144.0, "WIRED NETWORK", colors.text_muted, 9.0);
+            canvas.rounded_rect_f(260.0, 88.0, 76.0, 28.0, 14.0, colors.quick_active);
+            font.draw_text(canvas, 278.0, 106.0, "Refresh", colors.text, 10.0);
+
+            if state.ethernet_devices.is_empty() {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    190.0,
+                    "No Ethernet interfaces detected.",
+                    colors.text_muted,
+                    10.0,
+                );
+            } else {
+                for (index, device) in state.ethernet_devices.iter().take(6).enumerate() {
+                    let y = 164.0 + index as f32 * 46.0;
+                    let status = if device.activated && device.carrier_connected {
+                        "Connected"
+                    } else if device.activated {
+                        "Cable unplugged"
+                    } else {
+                        "Disconnected"
+                    };
+
+                    canvas.rounded_rect_f(32.0, y, 312.0, 40.0, 12.0, colors.quick_card);
+                    font.draw_text(
+                        canvas,
+                        44.0,
+                        y + 16.0,
+                        &truncate_label(&device.interface, 34),
+                        colors.text,
+                        10.0,
+                    );
+                    font.draw_text(canvas, 44.0, y + 31.0, status, colors.text_muted, 9.0);
+                }
+            }
+        }
         ConnectivityPanel::None | ConnectivityPanel::Workspaces => {}
     }
 }
@@ -1498,7 +1541,12 @@ pub fn hit_test(
         return None;
     }
 
-    if !state.ethernet_devices.is_empty() {
+    let ethernet_connected = state
+        .ethernet_devices
+        .iter()
+        .any(|device| device.activated && device.carrier_connected);
+
+    if ethernet_connected {
         if (72.0..126.0).contains(&y) {
             if (16.0..124.0).contains(&x) {
                 return Some(if x >= 96.0 {
