@@ -1,4 +1,4 @@
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 
 use vanta_system::{
     network::{NetworkDeviceState, NetworkDeviceType, NetworkEvent},
@@ -17,7 +17,7 @@ pub struct ControlBackend {
     audio: AudioController,
     audio_snapshot: AudioSnapshot,
     system_bus: Option<SystemBus>,
-    network_events: Option<Receiver<NetworkEvent>>,
+    network_events: Option<vanta_system::monitor::MonitorReceiver<NetworkEvent>>,
 }
 
 impl ControlBackend {

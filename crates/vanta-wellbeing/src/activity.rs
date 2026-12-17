@@ -70,12 +70,22 @@ impl ActivityTracker {
                     },
                     session_activity: Some(if suspended {
                         SessionActivity::Suspended
-                    } else if !snapshot.compositor_session.active {
-                        SessionActivity::Inactive
-                    } else if snapshot.compositor_session.idle_hint {
+                    } else if snapshot.sessions.iter().any(|session| {
+                        session.active
+                            && session.class == "user"
+                            && matches!(session.session_type.as_str(), "wayland" | "x11")
+                            && !session.idle_hint
+                    }) {
+                        SessionActivity::Active
+                    } else if snapshot.sessions.iter().any(|session| {
+                        session.active
+                            && session.class == "user"
+                            && matches!(session.session_type.as_str(), "wayland" | "x11")
+                            && session.idle_hint
+                    }) {
                         SessionActivity::Idle
                     } else {
-                        SessionActivity::Active
+                        SessionActivity::Inactive
                     }),
                     tracking_status: TrackingStatus::Available,
                 }
@@ -108,28 +118,55 @@ mod tests {
     use super::*;
     use vanta_system::logind::{LogindSession, LogindSnapshot};
 
+    fn graphical_session(
+        id: &str,
+        session_type: &str,
+        class: &str,
+        active: bool,
+        idle_hint: bool,
+    ) -> LogindSession {
+        LogindSession {
+            id: id.into(),
+            uid: 1000,
+            session_type: session_type.into(),
+            class: class.into(),
+            active,
+            state: if active { "active" } else { "online" }.into(),
+            can_idle: true,
+            idle_hint,
+        }
+    }
+
+    fn snapshot_with_sessions(
+        account_idle: bool,
+        sessions: Vec<LogindSession>,
+        sleeping: bool,
+    ) -> LogindSnapshot {
+        LogindSnapshot {
+            account_idle_hint: account_idle,
+            account_state: "active".into(),
+            sessions,
+            preparing_for_sleep: sleeping,
+        }
+    }
+
     fn snapshot(
         account_idle: bool,
         active: bool,
         session_idle: bool,
         sleeping: bool,
     ) -> LogindSnapshot {
-        LogindSnapshot {
-            compositor_session: LogindSession {
-                id: "3".into(),
-                uid: 1000,
-                session_type: "wayland".into(),
-                class: "user".into(),
+        snapshot_with_sessions(
+            account_idle,
+            vec![graphical_session(
+                "3",
+                "wayland",
+                "user",
                 active,
-                state: if active { "active" } else { "online" }.into(),
-                can_idle: true,
-                idle_hint: session_idle,
-            },
-            account_idle_hint: account_idle,
-            account_state: "active".into(),
-            sessions: Vec::new(),
-            preparing_for_sleep: sleeping,
-        }
+                session_idle,
+            )],
+            sleeping,
+        )
     }
 
     #[test]
@@ -159,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn inactive_compositor_session_does_not_make_account_idle() {
+    fn no_active_graphical_session_does_not_make_account_idle() {
         let mut tracker = ActivityTracker::new();
         tracker.apply_event(
             &LogindEvent::Snapshot(snapshot(false, false, false, false)),
@@ -167,6 +204,65 @@ mod tests {
         );
 
         assert_eq!(tracker.state().account_activity, AccountActivity::Active);
+        assert_eq!(
+            tracker.state().session_activity,
+            Some(SessionActivity::Inactive)
+        );
+    }
+
+    #[test]
+    fn any_active_non_idle_graphical_session_makes_session_activity_active() {
+        let mut tracker = ActivityTracker::new();
+        let event = LogindEvent::Snapshot(snapshot_with_sessions(
+            false,
+            vec![
+                graphical_session("1", "wayland", "user", true, true),
+                graphical_session("2", "x11", "user", true, false),
+                graphical_session("3", "wayland", "user", false, false),
+            ],
+            false,
+        ));
+
+        tracker.apply_event(&event, 10);
+        assert_eq!(
+            tracker.state().session_activity,
+            Some(SessionActivity::Active)
+        );
+    }
+
+    #[test]
+    fn active_idle_graphical_session_is_idle_when_none_are_active_non_idle() {
+        let mut tracker = ActivityTracker::new();
+        let event = LogindEvent::Snapshot(snapshot_with_sessions(
+            false,
+            vec![
+                graphical_session("1", "wayland", "user", true, true),
+                graphical_session("2", "x11", "user", false, false),
+            ],
+            false,
+        ));
+
+        tracker.apply_event(&event, 10);
+        assert_eq!(
+            tracker.state().session_activity,
+            Some(SessionActivity::Idle)
+        );
+    }
+
+    #[test]
+    fn non_graphical_sessions_are_ignored() {
+        let mut tracker = ActivityTracker::new();
+        let event = LogindEvent::Snapshot(snapshot_with_sessions(
+            false,
+            vec![
+                graphical_session("1", "tty", "user", true, false),
+                graphical_session("2", "wayland", "greeter", true, false),
+                graphical_session("3", "x11", "user", false, false),
+            ],
+            false,
+        ));
+
+        tracker.apply_event(&event, 10);
         assert_eq!(
             tracker.state().session_activity,
             Some(SessionActivity::Inactive)

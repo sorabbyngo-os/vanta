@@ -17,6 +17,11 @@ const USER: &str = "org.freedesktop.login1.User";
 
 #[derive(Debug, Clone)]
 pub struct LogindMonitorConfig {
+    pub expected_uid: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct LogindIdlePublisherConfig {
     pub compositor_pid: u32,
     pub expected_uid: u32,
 }
@@ -35,7 +40,6 @@ pub struct LogindSession {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogindSnapshot {
-    pub compositor_session: LogindSession,
     pub account_idle_hint: bool,
     pub account_state: String,
     pub sessions: Vec<LogindSession>,
@@ -50,7 +54,7 @@ pub enum LogindEvent {
 }
 
 pub struct LogindIdlePublisher {
-    config: LogindMonitorConfig,
+    config: LogindIdlePublisherConfig,
 }
 
 /// Event receiver whose drop signals the background monitor to stop.
@@ -83,7 +87,7 @@ impl Drop for LogindEventReceiver {
 }
 
 impl LogindIdlePublisher {
-    pub fn new(config: LogindMonitorConfig) -> Self {
+    pub fn new(config: LogindIdlePublisherConfig) -> Self {
         Self { config }
     }
 
@@ -107,10 +111,6 @@ impl LogindIdlePublisher {
 
 /// Start a monitor with its own system-bus connection and reconnect loop.
 pub fn spawn_logind_monitor(config: LogindMonitorConfig) -> Result<LogindEventReceiver, String> {
-    if config.compositor_pid == 0 {
-        return Err("Compositor PID must be nonzero".into());
-    }
-
     let (sender, receiver) = std::sync::mpsc::channel();
     let shutdown = Arc::new(AtomicBool::new(false));
     let thread_shutdown = Arc::clone(&shutdown);
@@ -192,13 +192,13 @@ async fn read_snapshot(
     connection: &Connection,
     config: &LogindMonitorConfig,
 ) -> Result<LogindSnapshot, String> {
-    let compositor_path = resolve_compositor_session(connection, config).await?;
-    let compositor_session = read_session(connection, &compositor_path).await?;
-
-    let session_proxy = Proxy::new(connection, BUS, compositor_path.as_str(), SESSION)
+    let manager = Proxy::new(connection, BUS, ROOT, MANAGER)
         .await
-        .map_err(|error| format!("Logind compositor session proxy: {error}"))?;
-    let (_uid, user_path): (u32, OwnedObjectPath) = property(&session_proxy, "User").await?;
+        .map_err(|error| format!("Logind manager proxy: {error}"))?;
+    let (_uid, user_path): (u32, OwnedObjectPath) = manager
+        .call("GetUser", &(config.expected_uid,))
+        .await
+        .map_err(|error| format!("Logind GetUser: {error}"))?;
 
     let user_proxy = Proxy::new(connection, BUS, user_path.as_str(), USER)
         .await
@@ -213,13 +213,9 @@ async fn read_snapshot(
     }
     sessions.sort_by(|left, right| left.id.cmp(&right.id));
 
-    let manager = Proxy::new(connection, BUS, ROOT, MANAGER)
-        .await
-        .map_err(|error| format!("Logind manager proxy: {error}"))?;
     let preparing_for_sleep: bool = property(&manager, "PreparingForSleep").await?;
 
     Ok(LogindSnapshot {
-        compositor_session,
         account_idle_hint,
         account_state,
         sessions,
@@ -229,7 +225,7 @@ async fn read_snapshot(
 
 async fn resolve_compositor_session(
     connection: &Connection,
-    config: &LogindMonitorConfig,
+    config: &LogindIdlePublisherConfig,
 ) -> Result<OwnedObjectPath, String> {
     let manager = Proxy::new(connection, BUS, ROOT, MANAGER)
         .await
@@ -303,15 +299,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn monitor_rejects_zero_compositor_pid() {
-        let result = spawn_logind_monitor(LogindMonitorConfig {
-            compositor_pid: 0,
-            expected_uid: 1000,
-        });
-
-        assert!(matches!(
-            result,
-            Err(message) if message == "Compositor PID must be nonzero"
-        ));
+    fn monitor_configuration_is_account_scoped() {
+        let config = LogindMonitorConfig { expected_uid: 1000 };
+        assert_eq!(config.expected_uid, 1000);
     }
 }

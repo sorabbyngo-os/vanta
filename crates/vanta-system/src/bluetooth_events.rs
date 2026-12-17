@@ -4,9 +4,12 @@
 //! It does not initiate discovery, pairing, connection, or adapter changes.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use zbus::{Connection, OwnedObjectPath, Proxy};
+
+use crate::monitor::{cancel_on_shutdown, monitor_channel, MonitorReceiver};
 
 const BLUEZ_BUS: &str = "org.bluez";
 const OBJECT_MANAGER_PATH: &str = "/";
@@ -361,35 +364,54 @@ fn removed_event(key: &ObjectKey) -> BluetoothEvent {
     }
 }
 
-pub fn spawn_bluetooth_monitor() -> Result<std::sync::mpsc::Receiver<BluetoothEvent>, String> {
-    use std::sync::mpsc;
+pub fn spawn_bluetooth_monitor() -> Result<MonitorReceiver<BluetoothEvent>, String> {
     use std::thread;
 
-    let (sender, receiver) = mpsc::channel();
+    let (sender, receiver, shutdown) = monitor_channel();
 
     thread::Builder::new()
         .name("vanta-bluetooth-events".into())
         .spawn(move || {
-            let mut retry_delay = std::time::Duration::from_secs(1);
+            let mut retry_delay = Duration::from_secs(1);
 
-            loop {
-                let result = zbus::block_on(async {
-                    let connection = Connection::system()
-                        .await
-                        .map_err(|error| format!("Bluetooth event D-Bus connection: {error}"))?;
+            while !shutdown.load(Ordering::Acquire) {
+                let result = zbus::block_on(cancel_on_shutdown(
+                    async {
+                        let connection = Connection::system().await.map_err(|error| {
+                            format!("Bluetooth event D-Bus connection: {error}")
+                        })?;
 
-                    run_bluetooth_monitor(&connection, &sender).await
-                });
+                        run_bluetooth_monitor(&connection, &sender).await
+                    },
+                    &shutdown,
+                ));
+
+                let Some(result) = result else {
+                    break;
+                };
 
                 let message = match result {
                     Ok(()) => "Bluetooth monitor stopped unexpectedly".to_string(),
                     Err(error) => format!("Bluetooth monitor disconnected: {error}"),
                 };
 
-                let _ = sender.send(BluetoothEvent::MonitorError { message });
+                if sender
+                    .send(BluetoothEvent::MonitorError { message })
+                    .is_err()
+                {
+                    break;
+                }
 
-                thread::sleep(retry_delay);
-                retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(30));
+                if zbus::block_on(cancel_on_shutdown(
+                    futures_timer::Delay::new(retry_delay),
+                    &shutdown,
+                ))
+                .is_none()
+                {
+                    break;
+                }
+
+                retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
             }
         })
         .map_err(|error| format!("Could not start Bluetooth event thread: {error}"))?;

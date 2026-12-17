@@ -188,7 +188,9 @@ mod tests {
 
     fn snapshot(account_idle: bool) -> LogindSnapshot {
         LogindSnapshot {
-            compositor_session: LogindSession {
+            account_idle_hint: account_idle,
+            account_state: "active".into(),
+            sessions: vec![LogindSession {
                 id: "2".into(),
                 uid: 1000,
                 session_type: "wayland".into(),
@@ -197,10 +199,7 @@ mod tests {
                 state: "active".into(),
                 can_idle: true,
                 idle_hint: false,
-            },
-            account_idle_hint: account_idle,
-            account_state: "active".into(),
-            sessions: Vec::new(),
+            }],
             preparing_for_sleep: false,
         }
     }

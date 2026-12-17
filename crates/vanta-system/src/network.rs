@@ -5,8 +5,11 @@
 
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use zbus::{Connection, Proxy};
 use zbus::{OwnedObjectPath, OwnedVariant, Variant};
+
+use crate::monitor::{cancel_on_shutdown, monitor_channel, MonitorReceiver};
 
 const NM_BUS: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
@@ -662,34 +665,52 @@ enum MonitorEvent {
 /// Obtain the initial state separately through `SystemBus::network_snapshot()`.
 /// Initial property values are deliberately discarded so startup does not
 /// generate connection animations.
-pub fn spawn_network_monitor() -> Result<std::sync::mpsc::Receiver<NetworkEvent>, String> {
-    use std::sync::mpsc;
+pub fn spawn_network_monitor() -> Result<MonitorReceiver<NetworkEvent>, String> {
     use std::thread;
 
-    let (sender, receiver) = mpsc::channel();
+    let (sender, receiver, shutdown) = monitor_channel();
 
     thread::Builder::new()
         .name("vanta-network-events".into())
         .spawn(move || {
             let mut retry_delay = std::time::Duration::from_secs(1);
 
-            loop {
-                let result = zbus::block_on(async {
-                    let connection = Connection::system()
-                        .await
-                        .map_err(|error| format!("Network event D-Bus connection: {error}"))?;
+            while !shutdown.load(Ordering::Acquire) {
+                let monitor_shutdown = std::sync::Arc::clone(&shutdown);
 
-                    run_network_monitor(&connection, &sender).await
-                });
+                let result = zbus::block_on(cancel_on_shutdown(
+                    async {
+                        let connection = Connection::system()
+                            .await
+                            .map_err(|error| format!("Network event D-Bus connection: {error}"))?;
+
+                        run_network_monitor(&connection, &sender).await
+                    },
+                    &monitor_shutdown,
+                ));
+
+                let Some(result) = result else {
+                    break;
+                };
 
                 let message = match result {
                     Ok(()) => "Network monitor stopped unexpectedly".to_string(),
                     Err(error) => format!("Network monitor disconnected: {error}"),
                 };
 
-                let _ = sender.send(NetworkEvent::MonitorError { message });
+                if sender.send(NetworkEvent::MonitorError { message }).is_err() {
+                    break;
+                }
 
-                thread::sleep(retry_delay);
+                if zbus::block_on(cancel_on_shutdown(
+                    futures_timer::Delay::new(retry_delay),
+                    &shutdown,
+                ))
+                .is_none()
+                {
+                    break;
+                }
+
                 retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(30));
             }
         })

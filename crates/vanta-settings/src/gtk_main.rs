@@ -1,6 +1,7 @@
 mod network_page;
 mod overview;
 mod power_page;
+mod sound_page;
 
 use std::time::Duration;
 
@@ -569,7 +570,7 @@ fn build_ui(application: &Application) {
     let overview_receiver = crate::overview::start_overview_monitor();
     let mut overview_labels: Vec<Label> = Vec::new();
 
-    let pages: [(&str, &str, &str, &[(&str, &str)]); 8] = [
+    let pages: [(&str, &str, &str, &[(&str, &str)]); 9] = [
         (
             "overview",
             "Overview",
@@ -658,6 +659,12 @@ fn build_ui(application: &Application) {
             ],
         ),
         (
+            "sound",
+            "Sound",
+            "Control audio output and input devices.",
+            &[],
+        ),
+        (
             "power",
             "Power",
             "View power and battery information.",
@@ -686,6 +693,8 @@ fn build_ui(application: &Application) {
             page
         } else if id == "appearance" {
             make_appearance_page(provider.clone())
+        } else if id == "sound" {
+            sound_page::make_sound_page()
         } else if id == "power" {
             power_page::make_power_page()
         } else if id == "network" {

@@ -2633,6 +2633,7 @@ dependencies = [
  "qrcode",
  "serde_json",
  "smithay-client-toolkit",
+ "vanta-controls",
  "vanta-ipc",
  "vanta-system",
  "wayland-client",

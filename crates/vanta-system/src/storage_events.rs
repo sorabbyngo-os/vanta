@@ -5,6 +5,7 @@
 //! No storage mutations are performed.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
@@ -13,6 +14,8 @@ use futures_util::future::{AbortHandle, Abortable, BoxFuture};
 use futures_util::stream::{BoxStream, FuturesUnordered};
 use futures_util::{FutureExt, StreamExt};
 use zbus::{Connection, OwnedObjectPath, Proxy};
+
+use crate::monitor::{cancel_on_shutdown, monitor_channel, MonitorReceiver};
 
 const BUS: &str = "org.freedesktop.UDisks2";
 const ROOT: &str = "/org/freedesktop/UDisks2";
@@ -211,37 +214,62 @@ fn remove_interface(
     }
 }
 
-pub fn spawn_storage_monitor() -> Result<std::sync::mpsc::Receiver<StorageEvent>, String> {
-    let (sender, receiver) = std::sync::mpsc::channel();
+pub fn spawn_storage_monitor() -> Result<MonitorReceiver<StorageEvent>, String> {
+    let (sender, receiver, shutdown) = monitor_channel();
 
     thread::Builder::new()
         .name("vanta-storage-events".into())
         .spawn(move || {
             let mut retry_delay = Duration::from_secs(1);
 
-            loop {
-                let result = zbus::block_on(async {
-                    let connection = Connection::system()
-                        .await
-                        .map_err(|e| format!("Storage monitor D-Bus connection: {e}"))?;
+            while !shutdown.load(Ordering::Acquire) {
+                let result = zbus::block_on(cancel_on_shutdown(
+                    async {
+                        let connection = Connection::system()
+                            .await
+                            .map_err(|e| format!("Storage monitor D-Bus connection: {e}"))?;
 
-                    run_monitor(&connection, &sender).await
-                });
+                        run_monitor(&connection, &sender).await
+                    },
+                    &shutdown,
+                ));
+
+                let Some(result) = result else {
+                    break;
+                };
 
                 match result {
                     Ok(()) => {
-                        let _ = sender.send(StorageEvent::MonitorError {
-                            message: "Storage monitor stopped unexpectedly".into(),
-                        });
+                        if sender
+                            .send(StorageEvent::MonitorError {
+                                message: "Storage monitor stopped unexpectedly".into(),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                     Err(error) => {
-                        let _ = sender.send(StorageEvent::MonitorError {
-                            message: format!("Storage monitor disconnected: {error}"),
-                        });
+                        if sender
+                            .send(StorageEvent::MonitorError {
+                                message: format!("Storage monitor disconnected: {error}"),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                 }
 
-                thread::sleep(retry_delay);
+                if zbus::block_on(cancel_on_shutdown(
+                    futures_timer::Delay::new(retry_delay),
+                    &shutdown,
+                ))
+                .is_none()
+                {
+                    break;
+                }
+
                 retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
             }
         })

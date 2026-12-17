@@ -32,6 +32,7 @@ pub struct ServiceInfo {
 pub mod bluetooth;
 pub mod bluetooth_events;
 pub mod logind;
+pub mod monitor;
 pub mod network;
 pub mod power;
 pub mod storage;
@@ -85,14 +86,14 @@ impl SystemBus {
     /// Subscribe to asynchronous NetworkManager events.
     pub fn subscribe_network_events(
         &self,
-    ) -> Result<std::sync::mpsc::Receiver<network::NetworkEvent>, String> {
+    ) -> Result<monitor::MonitorReceiver<network::NetworkEvent>, String> {
         network::spawn_network_monitor()
     }
 
     /// Subscribe to asynchronous BlueZ adapter and device events.
     pub fn subscribe_bluetooth_events(
         &self,
-    ) -> Result<std::sync::mpsc::Receiver<bluetooth_events::BluetoothEvent>, String> {
+    ) -> Result<monitor::MonitorReceiver<bluetooth_events::BluetoothEvent>, String> {
         bluetooth_events::spawn_bluetooth_monitor()
     }
 
@@ -223,7 +224,7 @@ impl SystemBus {
     }
     pub fn subscribe_storage_events(
         &self,
-    ) -> Result<std::sync::mpsc::Receiver<storage_events::StorageEvent>, String> {
+    ) -> Result<monitor::MonitorReceiver<storage_events::StorageEvent>, String> {
         storage_events::spawn_storage_monitor()
     }
 
