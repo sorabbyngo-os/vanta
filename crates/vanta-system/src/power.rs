@@ -72,6 +72,25 @@ impl From<String> for PowerActionCapability {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerAction {
+    Suspend,
+    Hibernate,
+    PowerOff,
+    Reboot,
+}
+
+impl PowerAction {
+    fn method_and_capability(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Suspend => ("Suspend", "CanSuspend"),
+            Self::Hibernate => ("Hibernate", "CanHibernate"),
+            Self::PowerOff => ("PowerOff", "CanPowerOff"),
+            Self::Reboot => ("Reboot", "CanReboot"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PowerProfile {
     pub name: String,
@@ -226,6 +245,47 @@ async fn read_capabilities(connection: &Connection) -> Result<PowerCapabilities,
         power_off: can(&proxy, "CanPowerOff").await,
         reboot: can(&proxy, "CanReboot").await,
     })
+}
+
+pub(crate) async fn request_power_action(
+    connection: &Connection,
+    action: PowerAction,
+) -> Result<(), String> {
+    let (method, capability_method) = action.method_and_capability();
+
+    let proxy = Proxy::new(
+        connection,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )
+    .await
+    .map_err(|error| format!("Could not connect to logind: {error}"))?;
+
+    let capability: String = proxy
+        .call(capability_method, &())
+        .await
+        .map_err(|error| format!("Could not check {capability_method}: {error}"))?;
+
+    match PowerActionCapability::from(capability) {
+        PowerActionCapability::Yes | PowerActionCapability::Challenge => {}
+        PowerActionCapability::No => {
+            return Err(format!("The system does not currently allow {method}"));
+        }
+        PowerActionCapability::NotApplicable => {
+            return Err(format!("{method} is not applicable on this system"));
+        }
+        PowerActionCapability::Unknown => {
+            return Err(format!(
+                "The system could not determine whether {method} is allowed"
+            ));
+        }
+    }
+
+    proxy
+        .call::<_, _, ()>(method, &(true,))
+        .await
+        .map_err(|error| format!("logind {method} request failed: {error}"))
 }
 
 async fn read_profiles(connection: &Connection) -> Result<PowerProfileState, String> {

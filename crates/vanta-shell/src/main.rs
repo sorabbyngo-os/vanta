@@ -4,6 +4,7 @@ mod application_worker;
 mod control_worker;
 mod dock_preferences;
 mod ipc;
+mod power_worker;
 mod render;
 mod storage_worker;
 
@@ -81,6 +82,7 @@ fn main() {
     let (control_sender, control_receiver) = channel::channel();
 
     let (storage_sender, storage_receiver) = channel::channel();
+    let (power_sender, power_receiver) = channel::channel();
     let (application_sender, application_receiver) = channel::channel();
     let (icon_sender, icon_receiver) = channel::channel();
 
@@ -103,6 +105,16 @@ fn main() {
             }
         })
         .expect("Failed to register the Storage worker channel");
+
+    event_loop
+        .handle()
+        .insert_source(power_receiver, |event, _, shell| match event {
+            channel::Event::Msg(event) => shell.handle_power_event(event),
+            channel::Event::Closed => {
+                eprintln!("vanta-shell: Power worker channel closed");
+            }
+        })
+        .expect("Failed to register the Power worker channel");
 
     event_loop
         .handle()
@@ -132,6 +144,8 @@ fn main() {
         .expect("Failed to start the Controls worker");
     let storage_worker = storage_worker::StorageWorker::new(storage_sender)
         .expect("Failed to start the Storage worker");
+    let power_worker =
+        power_worker::PowerWorker::new(power_sender).expect("Failed to start the Power worker");
     let application_worker = application_worker::ApplicationWorker::new(application_sender)
         .expect("Failed to start the Application worker");
 
@@ -251,12 +265,16 @@ fn main() {
         dock_background_cache: None,
         control_worker,
         _storage_worker: storage_worker,
+        power_worker,
         application_worker,
 
         applications: Vec::new(),
         dock_preferences: dock_preferences::DockPreferences::default(),
 
         storage_view: None,
+        power_snapshot: None,
+        power_status: None,
+        power_confirmation: None,
         ipc_client,
     };
 
@@ -463,11 +481,15 @@ struct VantaShell {
     control_state: render::quick_settings::ControlState,
     control_worker: control_worker::ControlWorker,
     _storage_worker: storage_worker::StorageWorker,
+    power_worker: power_worker::PowerWorker,
     application_worker: application_worker::ApplicationWorker,
     applications: Vec<Application>,
     dock_preferences: dock_preferences::DockPreferences,
 
     storage_view: Option<vanta_system::storage_state::StorageStateView>,
+    power_snapshot: Option<vanta_system::power::PowerSnapshot>,
+    power_status: Option<String>,
+    power_confirmation: Option<vanta_system::power::PowerAction>,
     volume_slider_dragging: bool,
     last_volume_slider_percent: Option<u32>,
     output_volume_slider_dragging: bool,
@@ -709,6 +731,30 @@ impl VantaShell {
             application_worker::ApplicationEvent::Unavailable(error) => {
                 eprintln!("vanta-shell: application service unavailable: {error}");
             }
+        }
+    }
+
+    fn handle_power_event(&mut self, event: power_worker::PowerEvent) {
+        match event {
+            power_worker::PowerEvent::Snapshot(snapshot) => {
+                self.power_snapshot = Some(snapshot);
+                self.power_status = None;
+            }
+            power_worker::PowerEvent::ActionCompleted(action) => {
+                self.power_status = Some(format!("{action:?} request accepted"));
+            }
+            power_worker::PowerEvent::ActionFailed { action, error } => {
+                self.power_status = Some(format!("{action:?} failed: {error}"));
+            }
+            power_worker::PowerEvent::Unavailable(error) => {
+                self.power_status = Some(format!("Power service unavailable: {error}"));
+            }
+        }
+
+        if self.quick_settings_visible
+            && self.quick_settings_expanded == render::quick_settings::ConnectivityPanel::Power
+        {
+            self.request_quick_settings_redraw();
         }
     }
 
@@ -1019,6 +1065,33 @@ impl VantaShell {
             }
             Some(render::quick_settings::ControlAction::OpenPower) => {
                 self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Power;
+                if let Err(error) = self.power_worker.refresh() {
+                    self.power_status = Some(error);
+                }
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::RequestPowerAction(action)) => {
+                use vanta_system::power::PowerAction;
+
+                if matches!(action, PowerAction::PowerOff | PowerAction::Reboot) {
+                    self.power_confirmation = Some(action);
+                } else if let Err(error) = self.power_worker.request(action) {
+                    self.power_status = Some(error);
+                }
+
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::ConfirmPowerAction) => {
+                if let Some(action) = self.power_confirmation.take() {
+                    if let Err(error) = self.power_worker.request(action) {
+                        self.power_status = Some(error);
+                    }
+                }
+
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::CancelPowerAction) => {
+                self.power_confirmation = None;
                 self.request_quick_settings_redraw();
             }
             Some(render::quick_settings::ControlAction::BackToControls) => {
@@ -1168,6 +1241,9 @@ impl VantaShell {
                 self.workspace_count,
                 self.active_workspace,
                 &self.control_state,
+                self.power_snapshot.as_ref(),
+                self.power_status.as_deref(),
+                self.power_confirmation,
                 &self.theme,
                 self.quick_settings_expanded,
                 self.quick_settings_action_hovered.clone(),
@@ -2036,6 +2112,8 @@ impl PointerHandler for VantaShell {
                             self.workspace_count,
                             self.quick_settings_expanded,
                             &self.control_state,
+                            self.power_snapshot.as_ref(),
+                            self.power_confirmation,
                         )
                     }
                     PointerEventKind::Leave { .. } => None,
@@ -2059,6 +2137,8 @@ impl PointerHandler for VantaShell {
                             self.workspace_count,
                             self.quick_settings_expanded,
                             &self.control_state,
+                            self.power_snapshot.as_ref(),
+                            self.power_confirmation,
                         ) {
                             Some(
                                 render::quick_settings::ControlAction::SetVolumePercent(_)
@@ -2289,6 +2369,8 @@ impl PointerHandler for VantaShell {
                     self.workspace_count,
                     self.quick_settings_expanded,
                     &self.control_state,
+                    self.power_snapshot.as_ref(),
+                    self.power_confirmation,
                 );
 
                 if matches!(

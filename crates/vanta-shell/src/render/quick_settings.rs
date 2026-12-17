@@ -31,6 +31,9 @@ pub enum ControlAction {
     OpenAppearance,
     OpenKeyboardBacklight,
     OpenPower,
+    RequestPowerAction(vanta_system::power::PowerAction),
+    ConfirmPowerAction,
+    CancelPowerAction,
     OpenBrightness,
     OpenAudio,
     BackToControls,
@@ -48,6 +51,36 @@ pub enum ControlAction {
 }
 
 pub use vanta_controls::ControlState;
+
+pub fn power_action_capability(
+    snapshot: Option<&vanta_system::power::PowerSnapshot>,
+    action: vanta_system::power::PowerAction,
+) -> vanta_system::power::PowerActionCapability {
+    use vanta_system::power::{PowerAction, PowerActionCapability};
+
+    let Some(snapshot) = snapshot else {
+        return PowerActionCapability::Unknown;
+    };
+
+    match action {
+        PowerAction::Suspend => snapshot.capabilities.suspend,
+        PowerAction::Hibernate => snapshot.capabilities.hibernate,
+        PowerAction::PowerOff => snapshot.capabilities.power_off,
+        PowerAction::Reboot => snapshot.capabilities.reboot,
+    }
+}
+
+pub fn power_action_available(
+    snapshot: Option<&vanta_system::power::PowerSnapshot>,
+    action: vanta_system::power::PowerAction,
+) -> bool {
+    use vanta_system::power::PowerActionCapability;
+
+    matches!(
+        power_action_capability(snapshot, action),
+        PowerActionCapability::Yes | PowerActionCapability::Challenge
+    )
+}
 
 pub fn apply_optimistic(state: &mut ControlState, action: ControlAction) {
     match action {
@@ -123,6 +156,9 @@ pub fn draw(
     workspace_count: u32,
     active_workspace: u32,
     state: &ControlState,
+    power_snapshot: Option<&vanta_system::power::PowerSnapshot>,
+    power_status: Option<&str>,
+    power_confirmation: Option<vanta_system::power::PowerAction>,
     colors: &Theme,
     expanded: ConnectivityPanel,
     action_hovered: Option<ControlAction>,
@@ -795,7 +831,18 @@ pub fn draw(
     }
 
     if expanded != ConnectivityPanel::None {
-        draw_feature_popup(canvas, font, width, height, state, colors, expanded);
+        draw_feature_popup(
+            canvas,
+            font,
+            width,
+            height,
+            state,
+            power_snapshot,
+            power_status,
+            power_confirmation,
+            colors,
+            expanded,
+        );
     }
 }
 
@@ -805,6 +852,9 @@ fn draw_feature_popup(
     width: u32,
     height: u32,
     state: &ControlState,
+    power_snapshot: Option<&vanta_system::power::PowerSnapshot>,
+    power_status: Option<&str>,
+    power_confirmation: Option<vanta_system::power::PowerAction>,
     colors: &Theme,
     expanded: ConnectivityPanel,
 ) {
@@ -1376,6 +1426,8 @@ pub fn hit_test(
     workspace_count: u32,
     expanded: ConnectivityPanel,
     state: &ControlState,
+    power_snapshot: Option<&vanta_system::power::PowerSnapshot>,
+    power_confirmation: Option<vanta_system::power::PowerAction>,
 ) -> Option<ControlAction> {
     if !matches!(
         expanded,
