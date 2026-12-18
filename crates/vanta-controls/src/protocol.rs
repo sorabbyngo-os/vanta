@@ -73,6 +73,8 @@ pub enum ControlRequest {
     SetOutputMuted { muted: bool },
     SetSourceVolumePercent { source_name: String, percent: u32 },
     SetSourceMuted { source_name: String, muted: bool },
+    StartMicrophoneMeter { source_name: Option<String> },
+    StopMicrophoneMeter,
     SetBrightnessPercent { percent: u32 },
     SetKeyboardBacklight { level: u32 },
     RefreshConnectivity,
@@ -138,6 +140,14 @@ impl ControlRequestEnvelope {
             ControlRequest::SetSourceVolumePercent { percent, .. } if *percent > 150 => {
                 Err("input volume must be between 0 and 150".to_owned())
             }
+            ControlRequest::StartMicrophoneMeter {
+                source_name: Some(source_name),
+            } if source_name.is_empty()
+                || source_name.len() > 256
+                || source_name.chars().any(char::is_control) =>
+            {
+                Err("invalid microphone source name".to_owned())
+            }
             _ => Ok(()),
         }
     }
@@ -179,6 +189,7 @@ pub enum ControlErrorCode {
 pub enum ControlServerMessage {
     Response { envelope: ControlResponseEnvelope },
     StateChanged { snapshot: ControlSnapshot },
+    MicrophoneLevel { peak_milli: u16 },
 }
 
 #[cfg(test)]

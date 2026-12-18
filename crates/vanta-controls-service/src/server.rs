@@ -183,6 +183,7 @@ const MAX_OUTBOUND_MESSAGES: usize = 32;
 struct OutboundMessage {
     bytes: Vec<u8>,
     state_change: bool,
+    microphone_level: bool,
 }
 
 struct ClientConnection {
@@ -194,6 +195,7 @@ struct ClientConnection {
     handshake: ClientHandshake,
     subscribed: bool,
     visible: bool,
+    microphone_meter_active: bool,
     close_after_flush: bool,
 }
 
@@ -210,6 +212,7 @@ impl ClientConnection {
             handshake: ClientHandshake::default(),
             subscribed: false,
             visible: false,
+            microphone_meter_active: false,
             close_after_flush: false,
         })
     }
@@ -278,13 +281,28 @@ impl ClientConnection {
         message: &ControlServerMessage,
         state_change: bool,
     ) -> io::Result<()> {
+        self.queue_message_inner(message, state_change, false)
+    }
+
+    fn queue_microphone_level(&mut self, message: &ControlServerMessage) -> io::Result<()> {
+        self.queue_message_inner(message, false, true)
+    }
+
+    fn queue_message_inner(
+        &mut self,
+        message: &ControlServerMessage,
+        state_change: bool,
+        microphone_level: bool,
+    ) -> io::Result<()> {
         let mut bytes = serde_json::to_vec(message).map_err(io::Error::other)?;
         bytes.push(b'\n');
 
-        if state_change {
+        if state_change || microphone_level {
             let replace_index = self.output.iter().enumerate().find_map(|(index, item)| {
                 let message_has_started = index == 0 && self.output_offset > 0;
-                (item.state_change && !message_has_started).then_some(index)
+                let same_kind = item.state_change == state_change
+                    && item.microphone_level == microphone_level;
+                (same_kind && !message_has_started).then_some(index)
             });
 
             if let Some(index) = replace_index {
@@ -317,6 +335,7 @@ impl ClientConnection {
         self.output.push_back(OutboundMessage {
             bytes,
             state_change,
+            microphone_level,
         });
         Ok(())
     }
@@ -419,6 +438,7 @@ fn process_request(
     backend: &mut crate::service::ControlBackend,
     client: &mut ClientConnection,
     envelope: ControlRequestEnvelope,
+    microphone_meter_in_use: bool,
 ) -> io::Result<Option<ControlSnapshot>> {
     let request_id = envelope.request_id;
     let request = envelope.request.clone();
@@ -441,6 +461,10 @@ fn process_request(
         ControlRequest::Subscribe { visible } => {
             client.subscribed = true;
             client.visible = visible;
+            if !visible && client.microphone_meter_active {
+                backend.stop_microphone_meter();
+                client.microphone_meter_active = false;
+            }
 
             let response = backend.dispatch(ControlRequest::GetState);
             client.queue_message(&response_message(request_id, response), false)?;
@@ -449,6 +473,42 @@ fn process_request(
         ControlRequest::Unsubscribe => {
             client.subscribed = false;
             client.visible = false;
+            if client.microphone_meter_active {
+                backend.stop_microphone_meter();
+                client.microphone_meter_active = false;
+            }
+            client.queue_message(
+                &response_message(request_id, ControlResponse::CommandAccepted),
+                false,
+            )?;
+            Ok(None)
+        }
+        ControlRequest::StartMicrophoneMeter { source_name } => {
+            let response = if !client.subscribed || !client.visible {
+                ControlResponse::Error {
+                    code: ControlErrorCode::OperationFailed,
+                    message: "The Sound page must be visible to start microphone metering".to_owned(),
+                }
+            } else if microphone_meter_in_use && !client.microphone_meter_active {
+                ControlResponse::Error {
+                    code: ControlErrorCode::OperationFailed,
+                    message: "The microphone meter is already in use by another client".to_owned(),
+                }
+            } else {
+                backend.dispatch(ControlRequest::StartMicrophoneMeter { source_name })
+            };
+
+            if matches!(response, ControlResponse::CommandAccepted) {
+                client.microphone_meter_active = true;
+            }
+            client.queue_message(&response_message(request_id, response), false)?;
+            Ok(None)
+        }
+        ControlRequest::StopMicrophoneMeter => {
+            if client.microphone_meter_active {
+                backend.stop_microphone_meter();
+                client.microphone_meter_active = false;
+            }
             client.queue_message(
                 &response_message(request_id, ControlResponse::CommandAccepted),
                 false,
@@ -500,12 +560,14 @@ pub fn run_server() -> io::Result<()> {
     let mut backend = crate::service::ControlBackend::new();
     let mut clients: Vec<ClientConnection> = Vec::new();
     let mut last_refresh = Instant::now();
+    let mut last_microphone_level = Instant::now();
 
     eprintln!("controls: listening on {}", SOCKET_NAME);
 
     loop {
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
             eprintln!("controls: shutdown requested; closing service");
+            backend.stop_microphone_meter();
             return Ok(());
         }
 
@@ -542,7 +604,18 @@ pub fn run_server() -> io::Result<()> {
             };
 
             for request in requests {
-                match process_request(&mut backend, &mut clients[index], request) {
+                let microphone_meter_in_use = clients
+                    .iter()
+                    .enumerate()
+                    .any(|(other_index, client)| {
+                        other_index != index && client.microphone_meter_active
+                    });
+                match process_request(
+                    &mut backend,
+                    &mut clients[index],
+                    request,
+                    microphone_meter_in_use,
+                ) {
                     Ok(Some(snapshot)) => broadcasts.push(snapshot),
                     Ok(None) => {}
                     Err(error) => {
@@ -567,6 +640,19 @@ pub fn run_server() -> io::Result<()> {
         }
 
         let visible_subscriber = has_visible_subscriber(&clients);
+
+        if last_microphone_level.elapsed() >= Duration::from_millis(40) {
+            if let Some(peak_milli) = backend.microphone_peak_milli() {
+                let message = ControlServerMessage::MicrophoneLevel { peak_milli };
+                for client in clients.iter_mut().filter(|client| client.microphone_meter_active) {
+                    if let Err(error) = client.queue_microphone_level(&message) {
+                        eprintln!("controls: closing slow microphone-meter client: {error}");
+                        client.close_after_flush = true;
+                    }
+                }
+            }
+            last_microphone_level = Instant::now();
+        }
 
         if visible_subscriber && last_refresh.elapsed() >= Duration::from_millis(750) {
             match backend.refresh() {
@@ -595,8 +681,13 @@ pub fn run_server() -> io::Result<()> {
 
         disconnected.sort_unstable();
         disconnected.dedup();
+        let mut microphone_owner_disconnected = false;
         for index in disconnected.into_iter().rev() {
+            microphone_owner_disconnected |= clients[index].microphone_meter_active;
             clients.remove(index);
+        }
+        if microphone_owner_disconnected {
+            backend.stop_microphone_meter();
         }
 
         thread::sleep(Duration::from_millis(10));

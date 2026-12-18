@@ -251,6 +251,8 @@ fn run_worker(
                                     return;
                                 }
                             }
+                            // Meter samples are handled by the Sound page's dedicated client.
+                            ControlServerMessage::MicrophoneLevel { .. } => {}
                             ControlServerMessage::Response { envelope } => {
                                 match envelope.response {
                                     ControlResponse::State { snapshot } => {
@@ -537,6 +539,7 @@ mod tests {
                 keyboard_backlight: None,
                 wifi_networks: Vec::new(),
                 bluetooth_devices: Vec::new(),
+                ethernet_devices: Vec::new(),
             },
             audio: AudioSnapshot::default(),
         };

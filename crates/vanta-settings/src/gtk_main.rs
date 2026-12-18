@@ -685,6 +685,7 @@ fn build_ui(application: &Application) {
     ];
 
     let mut navigation_buttons: Vec<Button> = Vec::new();
+    let mut sound_page_commands = None;
 
     for (id, title, description, cards) in pages {
         let page = if id == "overview" {
@@ -694,7 +695,9 @@ fn build_ui(application: &Application) {
         } else if id == "appearance" {
             make_appearance_page(provider.clone())
         } else if id == "sound" {
-            sound_page::make_sound_page()
+            let (page, commands) = sound_page::make_sound_page();
+            sound_page_commands = Some(commands);
+            page
         } else if id == "power" {
             power_page::make_power_page()
         } else if id == "network" {
@@ -720,6 +723,14 @@ fn build_ui(application: &Application) {
 
         navigation_buttons.push(button.clone());
         sidebar.append(&button);
+    }
+
+    // Subscribe to audio updates only while the Sound page is visible.
+    if let Some(commands) = sound_page_commands {
+        stack.connect_visible_child_notify(move |stack| {
+            let visible = stack.visible_child_name().as_deref() == Some("sound");
+            let _ = commands.send(sound_page::SoundPageCommand::SetVisible(visible));
+        });
     }
 
     // Keep the selected navigation item visually distinct.

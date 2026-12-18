@@ -1261,15 +1261,108 @@ fn draw_feature_popup(
             );
         }
         ConnectivityPanel::Power => {
-            font.draw_text(canvas, 36.0, 144.0, "POWER OPTIONS", colors.text_muted, 9.0);
-            font.draw_text(
-                canvas,
-                36.0,
-                174.0,
-                "Session actions will be added here.",
-                colors.text,
-                10.0,
-            );
+            use vanta_system::power::{PowerAction, PowerActionCapability};
+
+            if let Some(action) = power_confirmation {
+                let label = match action {
+                    PowerAction::PowerOff => "Power off this computer?",
+                    PowerAction::Reboot => "Restart this computer?",
+                    _ => "Confirm system action?",
+                };
+
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    144.0,
+                    "CONFIRM SYSTEM ACTION",
+                    colors.text_muted,
+                    9.0,
+                );
+                font.draw_text(canvas, 36.0, 184.0, label, colors.text, 13.0);
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    210.0,
+                    "All open work should be saved first.",
+                    colors.text_muted,
+                    9.0,
+                );
+
+                canvas.rounded_rect_f(32.0, 260.0, 148.0, 48.0, 14.0, 0xFF873F48);
+                font.draw_text(canvas, 72.0, 289.0, "Confirm", colors.text, 11.0);
+
+                canvas.rounded_rect_f(192.0, 260.0, 152.0, 48.0, 14.0, colors.quick_active);
+                font.draw_text(canvas, 250.0, 289.0, "Cancel", colors.text, 11.0);
+            } else {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    144.0,
+                    "SESSION ACTIONS",
+                    colors.text_muted,
+                    9.0,
+                );
+
+                let actions = [
+                    (PowerAction::Suspend, "Suspend", 164.0_f32),
+                    (PowerAction::Hibernate, "Hibernate", 226.0),
+                    (PowerAction::PowerOff, "Power off", 288.0),
+                    (PowerAction::Reboot, "Restart", 350.0),
+                ];
+
+                for (action, label, y) in actions {
+                    let capability = power_action_capability(power_snapshot, action);
+                    let enabled = matches!(
+                        capability,
+                        PowerActionCapability::Yes | PowerActionCapability::Challenge
+                    );
+
+                    let surface = if enabled {
+                        colors.quick_active
+                    } else {
+                        colors.quick_card
+                    };
+
+                    canvas.rounded_rect_f(32.0, y, 312.0, 50.0, 13.0, surface);
+
+                    let label_color = if enabled {
+                        colors.text
+                    } else {
+                        colors.text_muted
+                    };
+                    font.draw_text(canvas, 46.0, y + 21.0, label, label_color, 11.0);
+
+                    let detail = match capability {
+                        PowerActionCapability::Yes => "Available",
+                        PowerActionCapability::Challenge => "Authorization may be required",
+                        PowerActionCapability::No | PowerActionCapability::NotApplicable => {
+                            "Unavailable"
+                        }
+                        PowerActionCapability::Unknown => "Checking availability",
+                    };
+                    font.draw_text(canvas, 46.0, y + 38.0, detail, colors.text_muted, 8.0);
+                }
+            }
+
+            if let Some(status) = power_status {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    444.0,
+                    &truncate_label(status, 54),
+                    colors.text_muted,
+                    8.0,
+                );
+            } else if power_snapshot.is_none() {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    444.0,
+                    "Waiting for system power information…",
+                    colors.text_muted,
+                    8.0,
+                );
+            }
         }
         ConnectivityPanel::Ethernet => {
             font.draw_text(canvas, 36.0, 144.0, "WIRED NETWORK", colors.text_muted, 9.0);
@@ -1585,7 +1678,39 @@ pub fn hit_test(
                     }
                 }
             }
-            ConnectivityPanel::Appearance | ConnectivityPanel::Power => {}
+            ConnectivityPanel::Appearance => {}
+            ConnectivityPanel::Power => {
+                use vanta_system::power::{PowerAction, PowerActionCapability};
+
+                if let Some(action) = power_confirmation {
+                    if (32.0..180.0).contains(&x) && (260.0..308.0).contains(&y) {
+                        return Some(ControlAction::ConfirmPowerAction);
+                    }
+                    if (192.0..344.0).contains(&x) && (260.0..308.0).contains(&y) {
+                        return Some(ControlAction::CancelPowerAction);
+                    }
+                    let _ = action;
+                } else {
+                    let actions = [
+                        (PowerAction::Suspend, 164.0_f64),
+                        (PowerAction::Hibernate, 226.0),
+                        (PowerAction::PowerOff, 288.0),
+                        (PowerAction::Reboot, 350.0),
+                    ];
+
+                    for (action, row_y) in actions {
+                        if (32.0..344.0).contains(&x)
+                            && (row_y..row_y + 50.0).contains(&y)
+                            && matches!(
+                                power_action_capability(power_snapshot, action),
+                                PowerActionCapability::Yes | PowerActionCapability::Challenge
+                            )
+                        {
+                            return Some(ControlAction::RequestPowerAction(action));
+                        }
+                    }
+                }
+            }
             ConnectivityPanel::None | ConnectivityPanel::Workspaces => unreachable!(),
         }
 

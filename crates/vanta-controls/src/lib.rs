@@ -1,6 +1,7 @@
 //! Shared system controls backend for Vanta frontends.
 
 pub mod audio;
+pub mod audio_capture;
 pub mod controls;
 pub mod protocol;
 
