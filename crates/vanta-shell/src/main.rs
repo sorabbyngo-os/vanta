@@ -1250,6 +1250,13 @@ impl VantaShell {
             );
         }
 
+        let (text_calls, text_ns) = self.font_renderer.take_draw_metrics();
+        eprintln!(
+            "VANTA_RENDER_PROFILE: text_calls={} text_render={:.2}ms",
+            text_calls,
+            text_ns as f64 / 1_000_000.0,
+        );
+
         let render_elapsed = render_started.elapsed();
         let submit_started = Instant::now();
 

@@ -1,11 +1,15 @@
 use super::primitives::Canvas;
 use ab_glyph::{point, Font, FontArc, ScaleFont};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 const PRIMARY_FONT_PATH: &str = "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf";
 
 /// Scalable system-font renderer for Vanta's software-composited surfaces.
 pub struct FontRenderer {
     font: FontArc,
+    draw_calls: AtomicU64,
+    draw_time_ns: AtomicU64,
 }
 
 impl FontRenderer {
@@ -16,7 +20,11 @@ impl FontRenderer {
         let font = FontArc::try_from_vec(data)
             .map_err(|_| format!("invalid or unsupported font file: {PRIMARY_FONT_PATH}"))?;
 
-        Ok(Self { font })
+        Ok(Self {
+            font,
+            draw_calls: AtomicU64::new(0),
+            draw_time_ns: AtomicU64::new(0),
+        })
     }
 
     /// Draw text at the supplied baseline using antialiased glyph coverage.
@@ -31,6 +39,8 @@ impl FontRenderer {
         color: u32,
         size: f32,
     ) {
+        let started = Instant::now();
+
         let size = size.max(1.0);
         let scaled = self.font.as_scaled(size);
         let mut cursor_x = x;
@@ -62,6 +72,17 @@ impl FontRenderer {
             cursor_x += scaled.h_advance(glyph_id);
             previous_glyph = Some(glyph_id);
         }
+
+        self.draw_calls.fetch_add(1, Ordering::Relaxed);
+        self.draw_time_ns
+            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    pub fn take_draw_metrics(&self) -> (u64, u64) {
+        (
+            self.draw_calls.swap(0, Ordering::Relaxed),
+            self.draw_time_ns.swap(0, Ordering::Relaxed),
+        )
     }
 
     /// Measure a single line with the same advances and kerning used to draw it.
