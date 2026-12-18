@@ -62,22 +62,72 @@ pub struct ControlRequestEnvelope {
 pub enum ControlRequest {
     Hello,
     GetState,
-    Subscribe { visible: bool },
+    Subscribe {
+        visible: bool,
+    },
     Unsubscribe,
-    SetWifiEnabled { enabled: bool },
-    ConnectWifi { ssid: String },
-    SetBluetoothEnabled { enabled: bool },
-    SetMasterVolumePercent { percent: u32 },
-    SetOutputVolumePercent { percent: u32 },
-    SetSinkVolumePercent { sink_name: String, percent: u32 },
-    SetOutputMuted { muted: bool },
-    SetSourceVolumePercent { source_name: String, percent: u32 },
-    SetSourceMuted { source_name: String, muted: bool },
-    StartMicrophoneMeter { source_name: Option<String> },
+    SetWifiEnabled {
+        enabled: bool,
+    },
+    ConnectWifi {
+        ssid: String,
+    },
+    SetBluetoothEnabled {
+        enabled: bool,
+    },
+    SetMasterVolumePercent {
+        percent: u32,
+    },
+    SetOutputVolumePercent {
+        percent: u32,
+    },
+    SetSinkVolumePercent {
+        sink_name: String,
+        percent: u32,
+    },
+    SetOutputMuted {
+        muted: bool,
+    },
+    SetSourceVolumePercent {
+        source_name: String,
+        percent: u32,
+    },
+    SetSourceMuted {
+        source_name: String,
+        muted: bool,
+    },
+    StartMicrophoneMeter {
+        source_name: Option<String>,
+    },
     StopMicrophoneMeter,
-    SetBrightnessPercent { percent: u32 },
-    SetKeyboardBacklight { level: u32 },
+    StartSpeakerRecording {
+        source_name: String,
+    },
+    StopSpeakerRecording,
+    StartSpeakerPlayback {
+        sink_name: String,
+        channel: SpeakerTestChannel,
+    },
+    StopSpeakerPlayback,
+    SetSpeakerPlaybackRoute {
+        sink_name: String,
+        channel: SpeakerTestChannel,
+    },
+    SetBrightnessPercent {
+        percent: u32,
+    },
+    SetKeyboardBacklight {
+        level: u32,
+    },
     RefreshConnectivity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeakerTestChannel {
+    Left,
+    Right,
+    Both,
 }
 
 impl ControlRequestEnvelope {
@@ -148,9 +198,24 @@ impl ControlRequestEnvelope {
             {
                 Err("invalid microphone source name".to_owned())
             }
+            ControlRequest::StartSpeakerRecording { source_name }
+                if !valid_audio_node_name(source_name) =>
+            {
+                Err("invalid speaker-test recording source name".to_owned())
+            }
+            ControlRequest::StartSpeakerPlayback { sink_name, .. }
+            | ControlRequest::SetSpeakerPlaybackRoute { sink_name, .. }
+                if !valid_audio_node_name(sink_name) =>
+            {
+                Err("invalid speaker-test output sink name".to_owned())
+            }
             _ => Ok(()),
         }
     }
+}
+
+fn valid_audio_node_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
