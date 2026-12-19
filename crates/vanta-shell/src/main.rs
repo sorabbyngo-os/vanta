@@ -9,6 +9,7 @@ mod render;
 mod storage_worker;
 
 use std::{
+    collections::HashMap,
     num::NonZeroU32,
     path::PathBuf,
     time::{Duration, Instant},
@@ -228,6 +229,7 @@ fn main() {
         quick_settings_first_configure: true,
         quick_settings_redraw_pending: false,
         quick_settings_click_started: None,
+        source_mute_animations: HashMap::new(),
         application_grid_layer: None,
         application_grid_pool: None,
         application_grid_background_cache: None,
@@ -331,6 +333,7 @@ fn main() {
             break;
         }
 
+        shell.tick_source_mute_animations();
         shell.flush_quick_settings_redraw();
         shell.flush_application_grid_redraw();
         shell.flush_dock_redraw();
@@ -443,6 +446,24 @@ fn main() {
     }
 }
 
+struct SourceMuteAnimation {
+    from: f32,
+    target: f32,
+    started: Instant,
+}
+
+impl SourceMuteAnimation {
+    const DURATION: Duration = Duration::from_millis(180);
+
+    fn position(&self, now: Instant) -> f32 {
+        let progress = (now.duration_since(self.started).as_secs_f32()
+            / Self::DURATION.as_secs_f32())
+        .clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        self.from + (self.target - self.from) * eased
+    }
+}
+
 struct VantaShell {
     registry_state: RegistryState,
     seat_state: SeatState,
@@ -472,6 +493,7 @@ struct VantaShell {
     quick_settings_first_configure: bool,
     quick_settings_redraw_pending: bool,
     quick_settings_click_started: Option<Instant>,
+    source_mute_animations: HashMap<String, SourceMuteAnimation>,
 
     application_grid_layer: Option<LayerSurface>,
     application_grid_pool: Option<SlotPool>,
@@ -1140,6 +1162,15 @@ impl VantaShell {
                 | render::quick_settings::ControlAction::SetBrightnessPercent(_)
                 | render::quick_settings::ControlAction::SetKeyboardBacklight(_)),
             ) => {
+                // Start the visual transition before changing the optimistic state.
+                if let render::quick_settings::ControlAction::SetSourceMuted {
+                    source_name,
+                    muted,
+                } = &action
+                {
+                    self.start_source_mute_animation(source_name, *muted);
+                }
+
                 // Update the visible control in this event cycle.
                 render::quick_settings::apply_optimistic(&mut self.control_state, action.clone());
                 self.request_quick_settings_redraw();
@@ -1203,6 +1234,50 @@ impl VantaShell {
         self.quick_settings_first_configure = true;
         self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
         self.quick_settings_action_hovered = None;
+    }
+
+    fn start_source_mute_animation(&mut self, source_name: &str, muted: bool) {
+        let now = Instant::now();
+
+        let from = self
+            .source_mute_animations
+            .get(source_name)
+            .map(|animation| animation.position(now))
+            .or_else(|| {
+                self.control_state
+                    .inputs
+                    .iter()
+                    .find(|input| input.name == source_name)
+                    .map(|input| if input.muted { 0.0 } else { 1.0 })
+            })
+            .unwrap_or(if muted { 1.0 } else { 0.0 });
+
+        self.source_mute_animations.insert(
+            source_name.to_owned(),
+            SourceMuteAnimation {
+                from,
+                target: if muted { 0.0 } else { 1.0 },
+                started: now,
+            },
+        );
+    }
+
+    fn tick_source_mute_animations(&mut self) {
+        if self.source_mute_animations.is_empty() {
+            return;
+        }
+
+        let now = Instant::now();
+        let mut redraw = false;
+
+        self.source_mute_animations.retain(|_, animation| {
+            redraw = true;
+            now.duration_since(animation.started) < SourceMuteAnimation::DURATION
+        });
+
+        if redraw {
+            self.request_quick_settings_redraw();
+        }
     }
 
     fn request_quick_settings_redraw(&mut self) {
@@ -1273,6 +1348,11 @@ impl VantaShell {
                 &self.theme,
                 self.quick_settings_expanded,
                 self.quick_settings_action_hovered.clone(),
+                &self
+                    .source_mute_animations
+                    .iter()
+                    .map(|(name, animation)| (name.clone(), animation.position(Instant::now())))
+                    .collect(),
             );
         }
 

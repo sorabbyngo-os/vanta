@@ -162,6 +162,7 @@ pub fn draw(
     colors: &Theme,
     expanded: ConnectivityPanel,
     action_hovered: Option<ControlAction>,
+    source_mute_positions: &std::collections::HashMap<String, f32>,
 ) {
     if width < 100 || height < 100 {
         return;
@@ -842,6 +843,7 @@ pub fn draw(
             power_confirmation,
             colors,
             expanded,
+            source_mute_positions,
         );
     }
 }
@@ -865,7 +867,7 @@ impl AudioLayout {
             208.0 + (output_count - 1) as f32 * 58.0 + 54.0
         };
 
-        let microphone_label_y = output_bottom + 16.0;
+        let microphone_label_y = output_bottom + 10.0;
         let input_row_y = microphone_label_y + 8.0;
         let no_input_message_y = microphone_label_y + 22.0;
         let input_overflow_y = input_row_y + 174.0;
@@ -958,6 +960,7 @@ fn draw_feature_popup(
     power_confirmation: Option<vanta_system::power::PowerAction>,
     colors: &Theme,
     expanded: ConnectivityPanel,
+    source_mute_positions: &std::collections::HashMap<String, f32>,
 ) {
     let popup_x = 20.0;
     let popup_y = 76.0;
@@ -1310,9 +1313,27 @@ fn draw_feature_popup(
                         colors.text,
                         10.0,
                     );
-                    let mute_label = if input.muted { "Muted" } else { "Mute" };
-                    canvas.rounded_rect_f(278.0, y + 5.0, 54.0, 20.0, 9.0, colors.quick_active);
-                    font.draw_text(canvas, 286.0, y + 19.0, mute_label, colors.text, 8.0);
+                    let position = source_mute_positions
+                        .get(&input.name)
+                        .copied()
+                        .unwrap_or(if input.muted { 0.0 } else { 1.0 })
+                        .clamp(0.0, 1.0);
+
+                    // Sliding microphone mute switch.
+                    canvas.rounded_rect_f(
+                        286.0,
+                        y + 5.0,
+                        46.0,
+                        20.0,
+                        10.0,
+                        if input.muted {
+                            colors.quick_active
+                        } else {
+                            colors.accent
+                        },
+                    );
+                    let thumb_x = 289.0 + position * 24.0;
+                    canvas.rounded_rect_f(thumb_x, y + 7.0, 16.0, 16.0, 8.0, 0xFFF5F7FA);
                     font.draw_text(
                         canvas,
                         44.0,
@@ -1953,10 +1974,10 @@ mod audio_layout_tests {
     fn audio_layout_compacts_when_devices_are_missing() {
         let layout = AudioLayout::new(0, 0);
 
-        assert_eq!(layout.microphone_label_y, 242.0);
-        assert_eq!(layout.input_row_y, 250.0);
-        assert_eq!(layout.no_input_message_y, 264.0);
-        assert_eq!(layout.content_bottom, 264.0);
+        assert_eq!(layout.microphone_label_y, 236.0);
+        assert_eq!(layout.input_row_y, 244.0);
+        assert_eq!(layout.no_input_message_y, 258.0);
+        assert_eq!(layout.content_bottom, 258.0);
     }
 
     #[test]
@@ -1964,8 +1985,8 @@ mod audio_layout_tests {
         let one_output = AudioLayout::new(1, 0);
         let three_outputs = AudioLayout::new(3, 0);
 
-        assert_eq!(one_output.microphone_label_y, 278.0);
-        assert_eq!(three_outputs.microphone_label_y, 394.0);
+        assert_eq!(one_output.microphone_label_y, 272.0);
+        assert_eq!(three_outputs.microphone_label_y, 388.0);
     }
 
     #[test]
@@ -1974,10 +1995,10 @@ mod audio_layout_tests {
         let three_inputs = AudioLayout::new(0, 3);
         let overflow_inputs = AudioLayout::new(0, 4);
 
-        assert_eq!(one_input.input_row_y, 250.0);
-        assert_eq!(one_input.content_bottom, 304.0);
-        assert_eq!(three_inputs.content_bottom, 420.0);
-        assert_eq!(overflow_inputs.input_overflow_y, 424.0);
-        assert_eq!(overflow_inputs.content_bottom, 424.0);
+        assert_eq!(one_input.input_row_y, 244.0);
+        assert_eq!(one_input.content_bottom, 298.0);
+        assert_eq!(three_inputs.content_bottom, 414.0);
+        assert_eq!(overflow_inputs.input_overflow_y, 418.0);
+        assert_eq!(overflow_inputs.content_bottom, 418.0);
     }
 }
