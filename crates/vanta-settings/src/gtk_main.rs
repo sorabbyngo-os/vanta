@@ -146,6 +146,204 @@ window {
 .accent-swatch.pink { background: #d56199; }
 .accent-swatch.purple { background: #9141ac; }
 .accent-swatch.slate { background: #6e7b8b; }
+
+
+/* Vanta Sound — dedicated audio control surface */
+.sound-page {
+    padding: 8px 6px 28px 6px;
+}
+
+.sound-title {
+    color: #f4f8ff;
+    font-size: 30px;
+    font-weight: 750;
+    letter-spacing: -0.8px;
+}
+
+.sound-subtitle {
+    color: rgba(195, 215, 243, 0.66);
+    font-size: 13px;
+}
+
+.sound-eyebrow {
+    color: rgba(159, 190, 229, 0.70);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+}
+
+.sound-status {
+    color: #8ce2bd;
+    background: rgba(52, 172, 126, 0.13);
+    border: 1px solid rgba(90, 210, 165, 0.22);
+    border-radius: 999px;
+    padding: 7px 12px;
+    font-size: 10px;
+    font-weight: 750;
+}
+
+.sound-card {
+    background: linear-gradient(
+        145deg,
+        rgba(113, 157, 219, 0.13),
+        rgba(39, 61, 95, 0.18)
+    );
+    border: 1px solid rgba(177, 207, 248, 0.17);
+    border-radius: 17px;
+    padding: 20px;
+}
+
+.sound-output-card {
+    background: linear-gradient(
+        135deg,
+        rgba(59, 119, 204, 0.20),
+        rgba(38, 60, 98, 0.22)
+    );
+    border-color: rgba(113, 170, 244, 0.26);
+}
+
+.sound-card-title {
+    color: #edf5ff;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.sound-card-description {
+    color: rgba(191, 211, 239, 0.68);
+    font-size: 12px;
+}
+
+.sound-device-icon {
+    color: #a9ceff;
+    background: rgba(93, 151, 225, 0.17);
+    border: 1px solid rgba(135, 183, 243, 0.18);
+    border-radius: 13px;
+    padding: 12px;
+    font-size: 25px;
+    font-weight: 700;
+}
+
+.sound-device-name {
+    color: #f1f6ff;
+    font-size: 14px;
+    font-weight: 650;
+}
+
+.sound-device-detail {
+    color: rgba(193, 214, 242, 0.63);
+    font-size: 11px;
+}
+
+.sound-value {
+    color: #acd0ff;
+    font-size: 16px;
+    font-weight: 750;
+}
+
+.sound-page scale trough {
+    min-height: 8px;
+    background: rgba(185, 211, 247, 0.15);
+    border-radius: 999px;
+}
+
+.sound-page scale highlight {
+    background: #6daaf5;
+    border-radius: 999px;
+}
+
+.sound-page scale slider {
+    min-width: 18px;
+    min-height: 18px;
+    background: #f3f8ff;
+    border: 2px solid #78b2fa;
+    border-radius: 999px;
+}
+
+.sound-page progressbar trough {
+    min-height: 16px;
+    background: rgba(174, 203, 239, 0.12);
+    border: 1px solid rgba(177, 207, 248, 0.12);
+    border-radius: 999px;
+}
+
+.sound-page progressbar progress {
+    min-height: 14px;
+    background: linear-gradient(90deg, #4f9ce9, #63d8b0);
+    border-radius: 999px;
+}
+
+.sound-meter-caption {
+    color: rgba(191, 213, 241, 0.70);
+    font-size: 11px;
+}
+
+.sound-action {
+    min-height: 32px;
+    padding: 5px 12px;
+    border-radius: 9px;
+    font-weight: 650;
+}
+
+.sound-primary-action {
+    background: #397fd0;
+    color: white;
+    border: 1px solid rgba(151, 196, 251, 0.25);
+}
+
+.sound-primary-action:hover {
+    background: #4c91e2;
+}
+
+.sound-secondary-action {
+    background: rgba(156, 190, 235, 0.10);
+    color: #dceaff;
+    border: 1px solid rgba(174, 205, 245, 0.17);
+}
+
+.sound-secondary-action:hover {
+    background: rgba(156, 190, 235, 0.19);
+}
+
+.sound-output-tile {
+    min-height: 52px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    color: #dceaff;
+    background: rgba(156, 190, 235, 0.08);
+    border: 1px solid rgba(174, 205, 245, 0.17);
+    font-size: 11px;
+    font-weight: 650;
+}
+
+.sound-output-tile:checked {
+    color: #ffffff;
+    background: rgba(57, 127, 208, 0.55);
+    border: 1px solid rgba(135, 183, 243, 0.75);
+}
+
+.sound-recording-indicator trough {
+    min-height: 7px;
+    background: rgba(174, 203, 239, 0.10);
+    border: none;
+    border-radius: 999px;
+}
+
+.sound-recording-indicator progress {
+    min-height: 7px;
+    background: linear-gradient(90deg, #397fd0, #63d8b0);
+    border-radius: 999px;
+}
+
+.sound-device-list {
+    color: rgba(207, 224, 247, 0.83);
+    font-size: 12px;
+}
+
+.sound-privacy {
+    color: rgba(166, 197, 230, 0.56);
+    font-size: 11px;
+}
+
 "#;
 
 fn label(text: &str, class: &str) -> Label {
@@ -277,6 +475,105 @@ fn apply_appearance_css(provider: &CssProvider, theme: u32, accent: u32, glass: 
                 color: {accent_color};
                 border-color: alpha({accent_color}, 0.35);
             }}
+
+            /* Complete light surface */
+            .sidebar label, .main-area label {{
+                color: #263953;
+            }}
+            .sidebar .brand {{
+                color: #172b49;
+            }}
+            .sidebar .brand-subtitle {{
+                color: #64758d;
+            }}
+            .main-area .page-title, .main-area .card-title {{
+                color: #172b49;
+            }}
+            .main-area .page-description,
+            .main-area .card-description,
+            .main-area .section-label {{
+                color: #64758d;
+            }}
+            .settings-card, .appearance-style-choice {{
+                background: #ffffff;
+                color: #263953;
+                border: 1px solid #d5dfed;
+                box-shadow: 0 3px 12px rgba(35, 55, 85, 0.06);
+            }}
+            .appearance-style-choice:checked {{
+                background: alpha({accent_color}, 0.10);
+                border: 2px solid {accent_color};
+            }}
+            .nav-button {{
+                background: transparent;
+                color: #405574;
+            }}
+            .nav-button:hover {{
+                background: #e5edf8;
+                color: #172b49;
+            }}
+            .nav-button.selected {{
+                background: alpha({accent_color}, 0.13);
+                color: {accent_color};
+                border-color: alpha({accent_color}, 0.35);
+            }}
+            .main-area button:not(.accent-swatch) {{
+                color: #263953;
+            }}
+            .main-area entry, .main-area textview,
+            .main-area spinbutton, .main-area dropdown,
+            .main-area combobox {{
+                color: #263953;
+                background: #ffffff;
+                border: 1px solid #cbd7e7;
+            }}
+            .main-area scale trough,
+            .main-area progressbar trough {{
+                background: #dce5f0;
+            }}
+            .main-area scale highlight,
+            .main-area progressbar progress {{
+                background: {accent_color};
+            }}
+
+            /* Sound page light palette */
+            .sound-title, .sound-card-title,
+            .sound-device-name {{
+                color: #172b49;
+            }}
+            .sound-subtitle, .sound-eyebrow,
+            .sound-card-description, .sound-device-detail,
+            .sound-meter-caption, .sound-device-list,
+            .sound-privacy {{
+                color: #64758d;
+            }}
+            .sound-card, .sound-output-card {{
+                background: #ffffff;
+                border: 1px solid #d5dfed;
+            }}
+            .sound-device-icon {{
+                color: {accent_color};
+                background: #eaf1fa;
+                border-color: #d5dfed;
+            }}
+            .sound-value {{
+                color: {accent_color};
+            }}
+            .sound-output-tile {{
+                color: #263953;
+                background: #f0f4fa;
+                border-color: #d5dfed;
+            }}
+            .sound-output-tile:checked {{
+                color: #172b49;
+                background: alpha({accent_color}, 0.15);
+                border-color: {accent_color};
+            }}
+            .sound-secondary-action {{
+                color: #263953;
+                background: #edf2f8;
+                border-color: #d5dfed;
+            }}
         "#
         )
     } else {
@@ -319,6 +616,123 @@ fn apply_appearance_css(provider: &CssProvider, theme: u32, accent: u32, glass: 
     provider.load_from_data(&format!("{CSS}\n{overrides}"));
 }
 
+fn appearance_config_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+        })?;
+    Some(base.join("vanta").join("theme.json"))
+}
+
+fn load_appearance_preferences() -> (u32, u32, f64) {
+    let Some(path) = appearance_config_path() else {
+        return (0, 0, 0.13);
+    };
+    let Ok(contents) =
+        std::fs::read_to_string(&path).or_else(|_| std::fs::read_to_string("ui/theme.json"))
+    else {
+        return (0, 0, 0.13);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return (0, 0, 0.13);
+    };
+    let style = value
+        .get("appearance_style")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        .min(1) as u32;
+    let accent = value
+        .get("appearance_accent")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        .min(8) as u32;
+    let glass = value
+        .get("glass_intensity")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.13)
+        .clamp(0.0, 0.35);
+    (style, accent, glass)
+}
+
+fn save_appearance_preferences(style: u32, accent: u32, glass: f64) {
+    let Some(path) = appearance_config_path() else {
+        eprintln!("vanta-settings: cannot determine theme config directory");
+        return;
+    };
+    let parent = path.parent().expect("theme config parent");
+    if let Err(error) = std::fs::create_dir_all(parent) {
+        eprintln!("vanta-settings: cannot create theme config directory: {error}");
+        return;
+    }
+
+    let mut value = std::fs::read_to_string(&path)
+        .or_else(|_| std::fs::read_to_string("ui/theme.json"))
+        .ok()
+        .and_then(|contents| serde_json::from_str::<serde_json::Value>(&contents).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    let accents = [
+        "3584E4", "2190A4", "3A944A", "C88800", "E66100", "E01B24", "D56199", "9141AC", "6E7B8B",
+    ];
+    let rgb = accents[accent.min(8) as usize];
+
+    value["appearance_style"] = serde_json::json!(style);
+    value["appearance_accent"] = serde_json::json!(accent);
+    value["glass_intensity"] = serde_json::json!(glass);
+    value["accent"] = serde_json::json!(format!("FF{rgb}"));
+    value["panel_accent"] = serde_json::json!(format!("66{rgb}"));
+
+    let alpha = (glass * 255.0).round() as u8;
+    let old_glass = value
+        .get("glass_surface")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("603D526D");
+    let rgb_part = old_glass.trim_start_matches('#').trim_start_matches("0x");
+    let rgb_part = if rgb_part.len() >= 6 {
+        &rgb_part[rgb_part.len() - 6..]
+    } else {
+        "3D526D"
+    };
+    value["glass_surface"] = serde_json::json!(format!("{alpha:02X}{rgb_part}"));
+
+    if style == 1 {
+        value["panel"] = serde_json::json!("E6EEF4FD");
+        value["surface"] = serde_json::json!("FFF7FAFF");
+        value["surface_hover"] = serde_json::json!("FFE5EDF8");
+        value["text"] = serde_json::json!("FF17263D");
+        value["text_muted"] = serde_json::json!("FF52647D");
+        value["border"] = serde_json::json!("557D91B5");
+        value["quick_panel"] = serde_json::json!("F0E8EEF7");
+        value["quick_card"] = serde_json::json!("FFFFFFFF");
+        value["quick_active"] = serde_json::json!("FFE0E9F5");
+        value["quick_track"] = serde_json::json!("FFB9C8DA");
+    } else {
+        value["panel"] = serde_json::json!("90101828");
+        value["surface"] = serde_json::json!("FF252D40");
+        value["surface_hover"] = serde_json::json!("FF35415A");
+        value["text"] = serde_json::json!("FFF2F5FC");
+        value["text_muted"] = serde_json::json!("FF9AA8BD");
+        value["border"] = serde_json::json!("557D91B5");
+        value["quick_panel"] = serde_json::json!("F0222427");
+        value["quick_card"] = serde_json::json!("FF34373B");
+        value["quick_active"] = serde_json::json!("FF45494E");
+        value["quick_track"] = serde_json::json!("FF555A61");
+    }
+
+    let temporary = parent.join("theme.json.tmp");
+    let result = serde_json::to_vec_pretty(&value)
+        .map_err(|error| std::io::Error::other(error.to_string()))
+        .and_then(|bytes| std::fs::write(&temporary, bytes))
+        .and_then(|_| std::fs::rename(&temporary, &path));
+
+    if let Err(error) = result {
+        eprintln!("vanta-settings: failed to save appearance: {error}");
+    }
+}
+
 fn make_appearance_page(provider: CssProvider) -> GtkBox {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -337,9 +751,10 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
         "page-description",
     ));
 
-    let theme = Rc::new(Cell::new(0u32));
-    let accent = Rc::new(Cell::new(0u32));
-    let glass = Rc::new(Cell::new(0.13f64));
+    let (initial_theme, initial_accent, initial_glass) = load_appearance_preferences();
+    let theme = Rc::new(Cell::new(initial_theme));
+    let accent = Rc::new(Cell::new(initial_accent));
+    let glass = Rc::new(Cell::new(initial_glass));
 
     let style_section = GtkBox::new(Orientation::Vertical, 10);
     style_section.set_hexpand(true);
@@ -353,7 +768,6 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
     let style_choices = GtkBox::new(Orientation::Horizontal, 12);
     style_choices.set_hexpand(true);
     style_choices.set_halign(gtk4::Align::Fill);
-
     let mut first_style: Option<ToggleButton> = None;
 
     for (index, (name, icon_name)) in [
@@ -371,7 +785,6 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
         let content = GtkBox::new(Orientation::Vertical, 8);
         content.set_halign(gtk4::Align::Center);
         content.set_valign(gtk4::Align::Center);
-
         let icon = Image::from_icon_name(icon_name);
         icon.set_pixel_size(30);
         content.append(&icon);
@@ -384,26 +797,20 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
             first_style = Some(button.clone());
         }
 
-        button.set_active(index == 0);
+        button.set_active(index as u32 == initial_theme);
 
-        let provider_for_style = provider.clone();
-        let accent_for_style = accent.clone();
-        let glass_for_style = glass.clone();
-        let theme_for_style = theme.clone();
-
+        let p = provider.clone();
+        let a = accent.clone();
+        let g = glass.clone();
+        let t = theme.clone();
         button.connect_toggled(move |button| {
             if !button.is_active() {
                 return;
             }
-
             let selected = index as u32;
-            theme_for_style.set(selected);
-            apply_appearance_css(
-                &provider_for_style,
-                selected,
-                accent_for_style.get(),
-                glass_for_style.get(),
-            );
+            t.set(selected);
+            apply_appearance_css(&p, selected, a.get(), g.get());
+            save_appearance_preferences(selected, a.get(), g.get());
         });
 
         style_choices.append(&button);
@@ -441,7 +848,6 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
         ("Purple", "purple"),
         ("Slate", "slate"),
     ];
-
     let mut first_accent: Option<ToggleButton> = None;
 
     for (index, (name, css_class)) in accent_options.into_iter().enumerate() {
@@ -457,26 +863,20 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
             first_accent = Some(button.clone());
         }
 
-        button.set_active(index == 0);
+        button.set_active(index as u32 == initial_accent);
 
-        let provider_for_accent = provider.clone();
-        let theme_for_accent = theme.clone();
-        let glass_for_accent = glass.clone();
-        let accent_for_accent = accent.clone();
-
+        let p = provider.clone();
+        let t = theme.clone();
+        let g = glass.clone();
+        let a = accent.clone();
         button.connect_toggled(move |button| {
             if !button.is_active() {
                 return;
             }
-
             let selected = index as u32;
-            accent_for_accent.set(selected);
-            apply_appearance_css(
-                &provider_for_accent,
-                theme_for_accent.get(),
-                selected,
-                glass_for_accent.get(),
-            );
+            a.set(selected);
+            apply_appearance_css(&p, t.get(), selected, g.get());
+            save_appearance_preferences(t.get(), selected, g.get());
         });
 
         accent_choices.insert(&button, -1);
@@ -490,25 +890,20 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
     glass_section.set_halign(gtk4::Align::Fill);
 
     let glass_scale = Scale::with_range(Orientation::Horizontal, 0.0, 0.35, 0.01);
-    glass_scale.set_value(0.13);
+    glass_scale.set_value(initial_glass);
     glass_scale.set_draw_value(false);
     glass_scale.set_hexpand(true);
     glass_scale.set_halign(gtk4::Align::Fill);
 
-    let provider_for_glass = provider.clone();
-    let theme_for_glass = theme.clone();
-    let accent_for_glass = accent.clone();
-    let glass_for_glass = glass.clone();
-
+    let p = provider.clone();
+    let t = theme.clone();
+    let a = accent.clone();
+    let g = glass.clone();
     glass_scale.connect_value_changed(move |scale| {
         let value = scale.value();
-        glass_for_glass.set(value);
-        apply_appearance_css(
-            &provider_for_glass,
-            theme_for_glass.get(),
-            accent_for_glass.get(),
-            value,
-        );
+        g.set(value);
+        apply_appearance_css(&p, t.get(), a.get(), value);
+        save_appearance_preferences(t.get(), a.get(), value);
     });
 
     glass_section.append(&label("Glass intensity", "card-title"));
@@ -529,6 +924,7 @@ fn make_appearance_page(provider: CssProvider) -> GtkBox {
     ));
     page.append(&preview);
 
+    apply_appearance_css(&provider, initial_theme, initial_accent, initial_glass);
     page
 }
 
@@ -727,10 +1123,17 @@ fn build_ui(application: &Application) {
 
     // Subscribe to audio updates only while the Sound page is visible.
     if let Some(commands) = sound_page_commands {
+        let commands_for_notify = commands.clone();
+
         stack.connect_visible_child_notify(move |stack| {
             let visible = stack.visible_child_name().as_deref() == Some("sound");
-            let _ = commands.send(sound_page::SoundPageCommand::SetVisible(visible));
+            let _ = commands_for_notify.send(sound_page::SoundPageCommand::SetVisible(visible));
         });
+
+        // Apply the current page state immediately; the notification only
+        // handles changes that happen after this connection.
+        let visible = stack.visible_child_name().as_deref() == Some("sound");
+        let _ = commands.send(sound_page::SoundPageCommand::SetVisible(visible));
     }
 
     // Keep the selected navigation item visually distinct.

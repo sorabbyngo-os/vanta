@@ -1,5 +1,7 @@
 use std::sync::mpsc::TryRecvError;
 
+use crate::speaker_test::SpeakerTestController;
+
 use vanta_system::{
     network::{NetworkDeviceState, NetworkDeviceType, NetworkEvent},
     SystemBus,
@@ -19,6 +21,7 @@ pub struct ControlBackend {
     audio_snapshot: AudioSnapshot,
     microphone_capture: Option<MicrophoneCapture>,
     microphone_source: Option<String>,
+    speaker_test: Option<SpeakerTestController>,
     system_bus: Option<SystemBus>,
     network_events: Option<vanta_system::monitor::MonitorReceiver<NetworkEvent>>,
 }
@@ -45,6 +48,7 @@ impl ControlBackend {
             audio_snapshot,
             microphone_capture: None,
             microphone_source: None,
+            speaker_test: None,
             system_bus,
             network_events,
         };
@@ -230,6 +234,27 @@ impl ControlBackend {
                 self.stop_microphone_meter();
                 ControlResponse::CommandAccepted
             }
+
+            ControlRequest::StartSpeakerRecording { source_name } => {
+                self.with_speaker_test(|test| test.start_recording(&source_name))
+            }
+
+            ControlRequest::StopSpeakerRecording => {
+                self.with_speaker_test(SpeakerTestController::stop_recording)
+            }
+
+            ControlRequest::StartSpeakerPlayback { sink_name, channel } => {
+                self.with_speaker_test(|test| test.start_playback(&sink_name, channel))
+            }
+
+            ControlRequest::StopSpeakerPlayback => self.with_speaker_test(|test| {
+                test.stop_playback();
+                Ok(())
+            }),
+
+            ControlRequest::SetSpeakerPlaybackRoute { sink_name, channel } => {
+                self.with_speaker_test(|test| test.set_playback_route(&sink_name, channel))
+            }
         }
     }
 
@@ -247,9 +272,9 @@ impl ControlBackend {
                 self.microphone_source = source_name;
                 ControlResponse::CommandAccepted
             }
-            Err(error) => Self::operation_error(&format!(
-                "Could not start microphone meter: {error}"
-            )),
+            Err(error) => {
+                Self::operation_error(&format!("Could not start microphone meter: {error}"))
+            }
         }
     }
 
@@ -260,10 +285,40 @@ impl ControlBackend {
         self.microphone_source = None;
     }
 
+    fn with_speaker_test(
+        &mut self,
+        operation: impl FnOnce(&mut SpeakerTestController) -> Result<(), String>,
+    ) -> ControlResponse {
+        if self.speaker_test.is_none() {
+            match SpeakerTestController::new() {
+                Ok(controller) => self.speaker_test = Some(controller),
+                Err(error) => return Self::operation_error(&error),
+            }
+        }
+
+        let result = operation(self.speaker_test.as_mut().expect("controller initialized"));
+        match result {
+            Ok(()) => ControlResponse::CommandAccepted,
+            Err(error) => Self::operation_error(&error),
+        }
+    }
+
+    pub fn stop_speaker_test(&mut self) {
+        if let Some(mut test) = self.speaker_test.take() {
+            test.stop_all();
+        }
+    }
+
+    pub fn refresh_speaker_test(&mut self) {
+        if let Some(test) = self.speaker_test.as_mut() {
+            test.refresh();
+        }
+    }
+
     pub fn microphone_peak_milli(&self) -> Option<u16> {
-        self.microphone_capture.as_ref().map(|capture| {
-            (capture.peak().clamp(0.0, 1.0) * 1000.0).round() as u16
-        })
+        self.microphone_capture
+            .as_ref()
+            .map(|capture| (capture.peak().clamp(0.0, 1.0) * 1000.0).round() as u16)
     }
 
     fn perform_control(&mut self, command: ControlCommand) -> ControlResponse {

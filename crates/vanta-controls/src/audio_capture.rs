@@ -5,9 +5,9 @@
 
 use std::{
     sync::{
-        Arc, Once,
         atomic::{AtomicU32, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
+        Arc, Once,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -38,9 +38,12 @@ impl MicrophoneCapture {
         let worker = thread::Builder::new()
             .name("vanta-microphone-meter".into())
             .spawn(move || {
-                if let Err(error) =
-                    run_capture(source_name.as_deref(), worker_peak, stop_rx, startup_tx.clone())
-                {
+                if let Err(error) = run_capture(
+                    source_name.as_deref(),
+                    worker_peak,
+                    stop_rx,
+                    startup_tx.clone(),
+                ) {
                     let _ = startup_tx.send(Err(error));
                 }
             })
@@ -134,9 +137,7 @@ fn run_capture(
             let mut maximum = 0.0_f32;
 
             for bytes in samples[..byte_len].chunks_exact(4) {
-                let sample = f32::from_le_bytes([
-                    bytes[0], bytes[1], bytes[2], bytes[3],
-                ]);
+                let sample = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
 
                 if sample.is_finite() {
                     maximum = maximum.max(sample.abs());
@@ -180,12 +181,12 @@ fn run_capture(
         .map_err(|error| format!("Could not connect microphone stream: {error}"))?;
 
     let loop_for_timer = mainloop.clone();
-    let timer = mainloop.loop_().add_timer(move |_| {
-        match stop_rx.try_recv() {
+    let timer = mainloop
+        .loop_()
+        .add_timer(move |_| match stop_rx.try_recv() {
             Ok(()) | Err(TryRecvError::Disconnected) => loop_for_timer.quit(),
             Err(TryRecvError::Empty) => {}
-        }
-    });
+        });
     timer.update_timer(
         Some(Duration::from_millis(20)),
         Some(Duration::from_millis(20)),

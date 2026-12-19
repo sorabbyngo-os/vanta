@@ -153,6 +153,16 @@ fn main() {
     let font_renderer = render::font::FontRenderer::load().expect("Failed to load Vanta's UI font");
     let theme_path = std::env::var_os("VANTA_THEME_FILE")
         .map(PathBuf::from)
+        .or_else(|| {
+            let base = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+                })?;
+            let path = base.join("vanta").join("theme.json");
+            path.is_file().then_some(path)
+        })
         .unwrap_or_else(|| PathBuf::from("ui/theme.json"));
     let initial_theme_contents = std::fs::read_to_string(&theme_path).ok();
     let theme = initial_theme_contents
@@ -735,25 +745,38 @@ impl VantaShell {
     }
 
     fn handle_power_event(&mut self, event: power_worker::PowerEvent) {
-        match event {
+        let visible_power_panel = self.quick_settings_visible
+            && self.quick_settings_expanded == render::quick_settings::ConnectivityPanel::Power;
+
+        let needs_redraw = match event {
             power_worker::PowerEvent::Snapshot(snapshot) => {
+                let capabilities_changed = self.power_snapshot.as_ref().is_none_or(|previous| {
+                    previous.capabilities.suspend != snapshot.capabilities.suspend
+                        || previous.capabilities.hibernate != snapshot.capabilities.hibernate
+                        || previous.capabilities.power_off != snapshot.capabilities.power_off
+                        || previous.capabilities.reboot != snapshot.capabilities.reboot
+                });
+
+                let status_cleared = self.power_status.take().is_some();
                 self.power_snapshot = Some(snapshot);
-                self.power_status = None;
+
+                capabilities_changed || status_cleared
             }
             power_worker::PowerEvent::ActionCompleted(action) => {
                 self.power_status = Some(format!("{action:?} request accepted"));
+                true
             }
             power_worker::PowerEvent::ActionFailed { action, error } => {
                 self.power_status = Some(format!("{action:?} failed: {error}"));
+                true
             }
             power_worker::PowerEvent::Unavailable(error) => {
                 self.power_status = Some(format!("Power service unavailable: {error}"));
+                true
             }
-        }
+        };
 
-        if self.quick_settings_visible
-            && self.quick_settings_expanded == render::quick_settings::ConnectivityPanel::Power
-        {
+        if visible_power_panel && needs_redraw {
             self.request_quick_settings_redraw();
         }
     }
@@ -1230,6 +1253,9 @@ impl VantaShell {
             )
             .expect("quick settings shm buffer");
 
+        let buffer_elapsed = render_started.elapsed();
+        let draw_started = Instant::now();
+
         {
             let mut frame = render::primitives::Canvas::new(canvas, width, height);
             frame.clear(0x00000000);
@@ -1250,9 +1276,12 @@ impl VantaShell {
             );
         }
 
+        let draw_elapsed = draw_started.elapsed();
         let (text_calls, text_ns) = self.font_renderer.take_draw_metrics();
         eprintln!(
-            "VANTA_RENDER_PROFILE: text_calls={} text_render={:.2}ms",
+            "VANTA_RENDER_PROFILE: buffer={:.2}ms draw={:.2}ms text_calls={} text={:.2}ms",
+            buffer_elapsed.as_secs_f64() * 1000.0,
+            draw_elapsed.as_secs_f64() * 1000.0,
             text_calls,
             text_ns as f64 / 1_000_000.0,
         );

@@ -846,6 +846,107 @@ pub fn draw(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AudioLayout {
+    microphone_label_y: f32,
+    input_row_y: f32,
+    no_input_message_y: f32,
+    input_overflow_y: f32,
+    content_bottom: f32,
+}
+
+impl AudioLayout {
+    fn new(output_count: usize, input_count: usize) -> Self {
+        let output_bottom = if output_count == 0 {
+            226.0
+        } else if output_count > 3 {
+            385.0
+        } else {
+            208.0 + (output_count - 1) as f32 * 58.0 + 54.0
+        };
+
+        let microphone_label_y = output_bottom + 16.0;
+        let input_row_y = microphone_label_y + 8.0;
+        let no_input_message_y = microphone_label_y + 22.0;
+        let input_overflow_y = input_row_y + 174.0;
+
+        let input_bottom = if input_count == 0 {
+            no_input_message_y
+        } else if input_count > 3 {
+            input_overflow_y
+        } else {
+            input_row_y + (input_count - 1) as f32 * 58.0 + 54.0
+        };
+
+        Self {
+            microphone_label_y,
+            input_row_y,
+            no_input_message_y,
+            input_overflow_y,
+            content_bottom: output_bottom.max(input_bottom),
+        }
+    }
+}
+
+fn feature_popup_height(
+    height: u32,
+    state: &ControlState,
+    expanded: ConnectivityPanel,
+    power_confirmation: Option<vanta_system::power::PowerAction>,
+) -> f32 {
+    let content_bottom = match expanded {
+        ConnectivityPanel::Wifi => {
+            if !state.wifi_enabled || state.wifi_networks.is_empty() {
+                190.0
+            } else {
+                164.0 + state.wifi_networks.len().min(6).saturating_sub(1) as f32 * 46.0 + 40.0
+            }
+        }
+        ConnectivityPanel::Bluetooth => {
+            if !state.bluetooth_powered || state.bluetooth_devices.is_empty() {
+                190.0
+            } else {
+                164.0 + state.bluetooth_devices.len().min(6).saturating_sub(1) as f32 * 46.0 + 40.0
+            }
+        }
+        ConnectivityPanel::Ethernet => {
+            if state.ethernet_devices.is_empty() {
+                190.0
+            } else {
+                164.0 + state.ethernet_devices.len().min(6).saturating_sub(1) as f32 * 46.0 + 40.0
+            }
+        }
+        ConnectivityPanel::KeyboardBacklight => {
+            if state.keyboard_backlight.is_some() {
+                220.0
+            } else {
+                144.0
+            }
+        }
+        ConnectivityPanel::Brightness => {
+            if state.brightness_percent.is_some() {
+                180.0
+            } else {
+                174.0
+            }
+        }
+        ConnectivityPanel::Appearance => 174.0,
+        ConnectivityPanel::Power => {
+            if power_confirmation.is_some() {
+                338.0
+            } else {
+                430.0
+            }
+        }
+        ConnectivityPanel::Audio => {
+            AudioLayout::new(state.outputs.len(), state.inputs.len()).content_bottom
+        }
+        ConnectivityPanel::None | ConnectivityPanel::Workspaces => 174.0,
+    };
+
+    ((content_bottom + 20.0 - 76.0).max(120.0)).min((height as f32 - 96.0).max(120.0))
+}
+
 fn draw_feature_popup(
     canvas: &mut Canvas<'_>,
     font: &FontRenderer,
@@ -861,7 +962,7 @@ fn draw_feature_popup(
     let popup_x = 20.0;
     let popup_y = 76.0;
     let popup_width = width as f32 - 40.0;
-    let popup_height = height as f32 - 96.0;
+    let popup_height = feature_popup_height(height, state, expanded, power_confirmation);
 
     canvas.rounded_rect_f(
         popup_x,
@@ -1178,10 +1279,12 @@ fn draw_feature_popup(
                 }
             }
 
+            let audio_layout = AudioLayout::new(state.outputs.len(), state.inputs.len());
+
             font.draw_text(
                 canvas,
                 36.0,
-                390.0,
+                audio_layout.microphone_label_y,
                 "MICROPHONE INPUTS",
                 colors.text_muted,
                 9.0,
@@ -1190,14 +1293,14 @@ fn draw_feature_popup(
                 font.draw_text(
                     canvas,
                     36.0,
-                    416.0,
+                    audio_layout.no_input_message_y,
                     "No microphone inputs detected.",
                     colors.text,
                     10.0,
                 );
             } else {
                 for (index, input) in state.inputs.iter().take(3).enumerate() {
-                    let y = 400.0 + index as f32 * 58.0;
+                    let y = audio_layout.input_row_y + index as f32 * 58.0;
                     canvas.rounded_rect_f(32.0, y, 312.0, 54.0, 12.0, colors.quick_card);
                     font.draw_text(
                         canvas,
@@ -1234,7 +1337,7 @@ fn draw_feature_popup(
                     font.draw_text(
                         canvas,
                         36.0,
-                        574.0,
+                        audio_layout.input_overflow_y,
                         "Additional microphones not shown",
                         colors.text_muted,
                         8.0,
@@ -1348,7 +1451,11 @@ fn draw_feature_popup(
                 font.draw_text(
                     canvas,
                     36.0,
-                    444.0,
+                    if power_confirmation.is_some() {
+                        334.0
+                    } else {
+                        426.0
+                    },
                     &truncate_label(status, 54),
                     colors.text_muted,
                     8.0,
@@ -1357,7 +1464,11 @@ fn draw_feature_popup(
                 font.draw_text(
                     canvas,
                     36.0,
-                    444.0,
+                    if power_confirmation.is_some() {
+                        334.0
+                    } else {
+                        426.0
+                    },
                     "Waiting for system power information…",
                     colors.text_muted,
                     8.0,
@@ -1527,7 +1638,9 @@ pub fn hit_test(
         ConnectivityPanel::None | ConnectivityPanel::Workspaces
     ) {
         let inside_popup = (20.0..(width as f64 - 20.0)).contains(&x)
-            && (76.0..(height as f64 - 20.0)).contains(&y);
+            && (76.0..(76.0
+                + feature_popup_height(height, state, expanded, power_confirmation) as f64))
+                .contains(&y);
 
         if !inside_popup {
             return Some(ControlAction::BackToControls);
@@ -1578,7 +1691,9 @@ pub fn hit_test(
 
     if expanded != ConnectivityPanel::None {
         let inside_popup = (20.0..(width as f64 - 20.0)).contains(&x)
-            && (76.0..(height as f64 - 20.0)).contains(&y);
+            && (76.0..(76.0
+                + feature_popup_height(height, state, expanded, power_confirmation) as f64))
+                .contains(&y);
 
         if !inside_popup {
             return Some(ControlAction::BackToControls);
@@ -1661,7 +1776,8 @@ pub fn hit_test(
 
                 // Per-input mute buttons and sliders.
                 for (index, device) in state.inputs.iter().take(3).enumerate() {
-                    let row_y = 400.0 + index as f64 * 58.0;
+                    let audio_layout = AudioLayout::new(state.outputs.len(), state.inputs.len());
+                    let row_y = audio_layout.input_row_y as f64 + index as f64 * 58.0;
                     if (278.0..332.0).contains(&x) && (row_y + 5.0..row_y + 25.0).contains(&y) {
                         return Some(ControlAction::SetSourceMuted {
                             source_name: device.name.clone(),
@@ -1827,4 +1943,41 @@ pub fn hit_test(
     }
 
     None
+}
+
+#[cfg(test)]
+mod audio_layout_tests {
+    use super::AudioLayout;
+
+    #[test]
+    fn audio_layout_compacts_when_devices_are_missing() {
+        let layout = AudioLayout::new(0, 0);
+
+        assert_eq!(layout.microphone_label_y, 242.0);
+        assert_eq!(layout.input_row_y, 250.0);
+        assert_eq!(layout.no_input_message_y, 264.0);
+        assert_eq!(layout.content_bottom, 264.0);
+    }
+
+    #[test]
+    fn microphone_section_follows_output_devices() {
+        let one_output = AudioLayout::new(1, 0);
+        let three_outputs = AudioLayout::new(3, 0);
+
+        assert_eq!(one_output.microphone_label_y, 278.0);
+        assert_eq!(three_outputs.microphone_label_y, 394.0);
+    }
+
+    #[test]
+    fn input_rows_and_overflow_contribute_to_popup_height() {
+        let one_input = AudioLayout::new(0, 1);
+        let three_inputs = AudioLayout::new(0, 3);
+        let overflow_inputs = AudioLayout::new(0, 4);
+
+        assert_eq!(one_input.input_row_y, 250.0);
+        assert_eq!(one_input.content_bottom, 304.0);
+        assert_eq!(three_inputs.content_bottom, 420.0);
+        assert_eq!(overflow_inputs.input_overflow_y, 424.0);
+        assert_eq!(overflow_inputs.content_bottom, 424.0);
+    }
 }
