@@ -1,3 +1,5 @@
+mod display_page;
+mod ipc;
 mod network_page;
 mod overview;
 mod power_page;
@@ -151,6 +153,54 @@ window {
 /* Vanta Sound — dedicated audio control surface */
 .sound-page {
     padding: 8px 6px 28px 6px;
+}
+
+
+/* Vanta Display page */
+.display-page {
+    background: transparent;
+}
+.display-title {
+    color: #f4f6fb;
+    font-size: 27px;
+    font-weight: 700;
+}
+.display-subtitle {
+    color: rgba(205, 215, 231, 0.66);
+    font-size: 13px;
+}
+.display-settings-group {
+    background: rgba(48, 49, 56, 0.88);
+    border: 1px solid rgba(190, 200, 218, 0.10);
+    border-radius: 13px;
+    padding: 8px 14px;
+}
+.display-group-title {
+    color: rgba(180, 195, 216, 0.58);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.2px;
+    padding: 9px 2px 5px 2px;
+}
+.display-setting-row {
+    min-height: 48px;
+    padding: 8px 2px;
+}
+.display-row-separated {
+    border-bottom: 1px solid rgba(205, 215, 231, 0.10);
+}
+.display-setting-name {
+    color: #edf1f8;
+    font-size: 13px;
+}
+.display-setting-value {
+    color: rgba(220, 228, 241, 0.78);
+    font-size: 13px;
+}
+.display-live-info {
+    color: rgba(190, 207, 230, 0.70);
+    font-size: 11px;
+    padding: 2px 3px;
 }
 
 .sound-title {
@@ -342,6 +392,150 @@ window {
 .sound-privacy {
     color: rgba(166, 197, 230, 0.56);
     font-size: 11px;
+}
+
+
+/* Vanta Display — monitor workspace and configuration surface */
+.display-page {
+    padding: 8px 6px 28px 6px;
+}
+
+.display-title {
+    color: #f4f8ff;
+    font-size: 30px;
+    font-weight: 750;
+    letter-spacing: -0.8px;
+}
+
+.display-subtitle {
+    color: rgba(195, 215, 243, 0.66);
+    font-size: 13px;
+}
+
+.display-eyebrow {
+    color: rgba(159, 190, 229, 0.70);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+}
+
+.display-card {
+    background: linear-gradient(
+        145deg,
+        rgba(113, 157, 219, 0.13),
+        rgba(39, 61, 95, 0.18)
+    );
+    border: 1px solid rgba(177, 207, 248, 0.17);
+    border-radius: 17px;
+    padding: 20px;
+}
+
+.display-preview-card {
+    background: linear-gradient(
+        145deg,
+        rgba(73, 128, 205, 0.19),
+        rgba(35, 58, 91, 0.24)
+    );
+}
+
+.display-preview-stage {
+    background: radial-gradient(
+        ellipse at center,
+        rgba(81, 145, 226, 0.13),
+        rgba(20, 36, 60, 0.04) 72%
+    );
+    border-radius: 14px;
+    padding: 18px;
+}
+
+.display-monitor-frame {
+    background: linear-gradient(145deg, #7896bc, #344c6d);
+    border: 1px solid rgba(207, 228, 255, 0.48);
+    border-radius: 11px;
+    padding: 4px;
+}
+
+.display-monitor-screen {
+    background: linear-gradient(145deg, #182d4b, #0d192d);
+    border: 1px solid rgba(169, 206, 255, 0.25);
+    border-radius: 7px;
+}
+
+.display-monitor-brand {
+    color: #b7d7ff;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 5px;
+}
+
+.display-monitor-mode {
+    color: rgba(214, 231, 255, 0.82);
+    font-size: 11px;
+    padding-bottom: 9px;
+}
+
+.display-monitor-stand {
+    color: #7896bc;
+    font-size: 19px;
+    font-weight: 800;
+}
+
+.display-preview-caption {
+    color: rgba(195, 215, 243, 0.58);
+    font-size: 11px;
+}
+
+.display-device-icon {
+    color: #a9ceff;
+    background: rgba(93, 151, 225, 0.17);
+    border: 1px solid rgba(135, 183, 243, 0.18);
+    border-radius: 13px;
+    padding: 10px;
+    font-size: 25px;
+    font-weight: 700;
+}
+
+.display-device-title {
+    color: #edf4ff;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.display-live-details {
+    color: rgba(195, 215, 243, 0.72);
+    font-size: 12px;
+}
+
+.display-live-status {
+    color: #8ce2bd;
+    background: rgba(52, 172, 126, 0.13);
+    border: 1px solid rgba(90, 210, 165, 0.22);
+    border-radius: 999px;
+    padding: 6px 9px;
+    font-size: 10px;
+    font-weight: 800;
+}
+
+.display-setting-row {
+    padding: 10px 0;
+    border-bottom: 1px solid rgba(177, 207, 248, 0.10);
+}
+
+.display-setting-name {
+    color: #e7f1ff;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.display-setting-value {
+    color: rgba(195, 215, 243, 0.62);
+    font-size: 12px;
+}
+
+.display-footnote {
+    color: rgba(195, 215, 243, 0.54);
+    font-size: 11px;
+    margin-top: 5px;
 }
 
 "#;
@@ -965,8 +1159,9 @@ fn build_ui(application: &Application) {
 
     let overview_receiver = crate::overview::start_overview_monitor();
     let mut overview_labels: Vec<Label> = Vec::new();
+    let (display_page_widget, display_receiver) = display_page::make_display_page();
 
-    let pages: [(&str, &str, &str, &[(&str, &str)]); 9] = [
+    let pages: [(&str, &str, &str, &[(&str, &str)]); 8] = [
         (
             "overview",
             "Overview",
@@ -1013,13 +1208,6 @@ fn build_ui(application: &Application) {
                     "Resolution and scaling",
                     "Display resolution, refresh rate and scaling controls.",
                 ),
-            ],
-        ),
-        (
-            "desktop",
-            "Windows & Desktop",
-            "Configure your desktop experience.",
-            &[
                 (
                     "Window layout",
                     "Compositor layout settings will be connected through Vanta IPC.",
@@ -1090,6 +1278,8 @@ fn build_ui(application: &Application) {
             page
         } else if id == "appearance" {
             make_appearance_page(provider.clone())
+        } else if id == "display" {
+            display_page_widget.clone()
         } else if id == "sound" {
             let (page, commands) = sound_page::make_sound_page();
             sound_page_commands = Some(commands);
@@ -1179,6 +1369,16 @@ fn build_ui(application: &Application) {
     window.set_child(Some(&root));
 
     gtk4::glib::timeout_add_local(Duration::from_millis(250), move || {
+        while let Ok(message) = display_receiver.try_recv() {
+            match message {
+                Ok(text) => display_page::update_display_page(&display_page_widget, &text),
+                Err(error) => display_page::update_display_page(
+                    &display_page_widget,
+                    &format!("Unable to read display information: {error}"),
+                ),
+            }
+        }
+
         let mut latest = None;
 
         while let Ok(data) = overview_receiver.try_recv() {

@@ -1,12 +1,15 @@
 //! Vanta shell — top panel and bottom dock via wlr-layer-shell.
 
+mod animation;
 mod application_worker;
 mod control_worker;
 mod dock_preferences;
 mod ipc;
+mod notification_worker;
 mod power_worker;
 mod render;
 mod storage_worker;
+mod widgets;
 
 use std::{
     collections::HashMap,
@@ -81,6 +84,7 @@ fn main() {
         .expect("Failed to register the IPC response channel");
 
     let (control_sender, control_receiver) = channel::channel();
+    let (notification_sender, notification_receiver) = channel::channel();
 
     let (storage_sender, storage_receiver) = channel::channel();
     let (power_sender, power_receiver) = channel::channel();
@@ -96,6 +100,16 @@ fn main() {
             }
         })
         .expect("Failed to register the Controls worker channel");
+
+    event_loop
+        .handle()
+        .insert_source(notification_receiver, |event, _, shell| match event {
+            channel::Event::Msg(event) => shell.handle_notification_event(event),
+            channel::Event::Closed => {
+                eprintln!("vanta-shell: Notifications worker channel closed");
+            }
+        })
+        .expect("Failed to register the Notifications worker channel");
 
     event_loop
         .handle()
@@ -143,6 +157,8 @@ fn main() {
     let ipc_client = ipc::IpcClient::new(ipc_sender).expect("Failed to start the IPC worker");
     let control_worker = control_worker::ControlWorker::new(control_sender)
         .expect("Failed to start the Controls worker");
+    let notification_worker = notification_worker::NotificationWorker::new(notification_sender)
+        .expect("Failed to start the Notifications worker");
     let storage_worker = storage_worker::StorageWorker::new(storage_sender)
         .expect("Failed to start the Storage worker");
     let power_worker =
@@ -195,9 +211,31 @@ fn main() {
     dock_layer.set_size(0, DOCK_SURFACE_HEIGHT);
     dock_layer.commit();
 
+    // Notification banners overlay normal windows without reserving space.
+    let notification_surface = compositor.create_surface(&qh);
+    let notification_layer = layer_shell.create_layer_surface(
+        &qh,
+        notification_surface,
+        Layer::Overlay,
+        Some("vanta-notifications"),
+        None,
+    );
+    notification_layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+    notification_layer.set_margin(64, 18, 0, 0);
+    notification_layer.set_exclusive_zone(-1);
+    notification_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    notification_layer.set_size(380, 104);
+    notification_layer.commit();
+
     let panel_pool = SlotPool::new(INITIAL_WIDTH as usize * BAR_H as usize * 4, &shm).unwrap();
     let dock_pool = SlotPool::new(
         INITIAL_WIDTH as usize * DOCK_SURFACE_HEIGHT as usize * 4,
+        &shm,
+    )
+    .unwrap();
+    let (notification_width, notification_height) = render::notification::banner_size();
+    let notification_pool = SlotPool::new(
+        notification_width as usize * notification_height as usize * 4,
         &shm,
     )
     .unwrap();
@@ -219,8 +257,15 @@ fn main() {
         last_theme_contents: initial_theme_contents,
         panel_pool,
         dock_pool,
+        notification_pool,
         panel_layer: Some(panel_layer),
         dock_layer: Some(dock_layer),
+        notification_layer: Some(notification_layer),
+        notification_width,
+        notification_height,
+        notification_first_configure: true,
+        active_notification: None,
+        notification_deadline: None,
         quick_settings_layer: None,
         quick_settings_visible: false,
         quick_settings_pool: None,
@@ -276,6 +321,7 @@ fn main() {
         dock_icon_cache: None,
         dock_background_cache: None,
         control_worker,
+        _notification_worker: notification_worker,
         _storage_worker: storage_worker,
         power_worker,
         application_worker,
@@ -334,6 +380,7 @@ fn main() {
         }
 
         shell.tick_source_mute_animations();
+        shell.tick_notification_expiry();
         shell.flush_quick_settings_redraw();
         shell.flush_application_grid_redraw();
         shell.flush_dock_redraw();
@@ -446,24 +493,6 @@ fn main() {
     }
 }
 
-struct SourceMuteAnimation {
-    from: f32,
-    target: f32,
-    started: Instant,
-}
-
-impl SourceMuteAnimation {
-    const DURATION: Duration = Duration::from_millis(180);
-
-    fn position(&self, now: Instant) -> f32 {
-        let progress = (now.duration_since(self.started).as_secs_f32()
-            / Self::DURATION.as_secs_f32())
-        .clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - progress).powi(3);
-        self.from + (self.target - self.from) * eased
-    }
-}
-
 struct VantaShell {
     registry_state: RegistryState,
     seat_state: SeatState,
@@ -482,9 +511,16 @@ struct VantaShell {
 
     panel_pool: SlotPool,
     dock_pool: SlotPool,
+    notification_pool: SlotPool,
 
     panel_layer: Option<LayerSurface>,
     dock_layer: Option<LayerSurface>,
+    notification_layer: Option<LayerSurface>,
+    notification_width: u32,
+    notification_height: u32,
+    notification_first_configure: bool,
+    active_notification: Option<vanta_notifications::NotificationData>,
+    notification_deadline: Option<Instant>,
     quick_settings_layer: Option<LayerSurface>,
     quick_settings_visible: bool,
     quick_settings_pool: Option<SlotPool>,
@@ -493,7 +529,7 @@ struct VantaShell {
     quick_settings_first_configure: bool,
     quick_settings_redraw_pending: bool,
     quick_settings_click_started: Option<Instant>,
-    source_mute_animations: HashMap<String, SourceMuteAnimation>,
+    source_mute_animations: HashMap<String, animation::Tween>,
 
     application_grid_layer: Option<LayerSurface>,
     application_grid_pool: Option<SlotPool>,
@@ -512,6 +548,7 @@ struct VantaShell {
     quick_settings_action_hovered: Option<render::quick_settings::ControlAction>,
     control_state: render::quick_settings::ControlState,
     control_worker: control_worker::ControlWorker,
+    _notification_worker: notification_worker::NotificationWorker,
     _storage_worker: storage_worker::StorageWorker,
     power_worker: power_worker::PowerWorker,
     application_worker: application_worker::ApplicationWorker,
@@ -709,6 +746,105 @@ impl VantaShell {
         if self.quick_settings_visible {
             self.request_quick_settings_redraw();
         }
+    }
+
+    fn handle_notification_event(&mut self, event: vanta_notifications::NotificationEvent) {
+        match event {
+            vanta_notifications::NotificationEvent::Added(notification) => {
+                eprintln!(
+                    "vanta-shell: notification {} from {}: {}",
+                    notification.id, notification.app_name, notification.summary
+                );
+                self.active_notification = Some(notification);
+                self.notification_deadline = Some(Instant::now() + Duration::from_secs(5));
+                self.draw_notification_banner();
+            }
+            vanta_notifications::NotificationEvent::Closed { id, reason } => {
+                eprintln!("vanta-shell: notification {id} closed (reason {reason})");
+
+                if self
+                    .active_notification
+                    .as_ref()
+                    .is_some_and(|notification| notification.id == id)
+                {
+                    self.active_notification = None;
+                    self.notification_deadline = None;
+                    self.draw_notification_banner();
+                }
+            }
+            vanta_notifications::NotificationEvent::ActionInvoked { id, action_key } => {
+                eprintln!("vanta-shell: notification {id} action: {action_key}");
+            }
+            vanta_notifications::NotificationEvent::Disconnected(error) => {
+                eprintln!("vanta-shell: notification D-Bus error: {error}");
+            }
+        }
+    }
+
+    fn tick_notification_expiry(&mut self) {
+        let expired = self
+            .notification_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline);
+
+        if expired {
+            self.notification_deadline = None;
+            self.active_notification = None;
+            self.draw_notification_banner();
+        }
+    }
+
+    fn draw_notification_banner(&mut self) {
+        let Some(layer) = self.notification_layer.as_ref() else {
+            return;
+        };
+
+        if self.notification_first_configure {
+            return;
+        }
+
+        let stride = self.notification_width as i32 * 4;
+        let (buffer, canvas) = match self.notification_pool.create_buffer(
+            self.notification_width as i32,
+            self.notification_height as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("vanta-shell: notification buffer allocation failed: {error}");
+                return;
+            }
+        };
+
+        {
+            let mut frame = render::primitives::Canvas::new(
+                canvas,
+                self.notification_width,
+                self.notification_height,
+            );
+            frame.clear(0);
+
+            if let Some(notification) = self.active_notification.as_ref() {
+                render::notification::draw_banner(
+                    &mut frame,
+                    &self.font_renderer,
+                    self.notification_width,
+                    self.notification_height,
+                    notification,
+                    &self.theme,
+                );
+            }
+        }
+
+        let surface = layer.wl_surface();
+        surface.damage_buffer(
+            0,
+            0,
+            self.notification_width as i32,
+            self.notification_height as i32,
+        );
+        buffer.attach_to(surface).unwrap();
+        layer.commit();
     }
 
     fn handle_control_event(&mut self, event: control_worker::ControlEvent) {
@@ -1242,7 +1378,7 @@ impl VantaShell {
         let from = self
             .source_mute_animations
             .get(source_name)
-            .map(|animation| animation.position(now))
+            .map(|animation| animation.value(now))
             .or_else(|| {
                 self.control_state
                     .inputs
@@ -1254,11 +1390,13 @@ impl VantaShell {
 
         self.source_mute_animations.insert(
             source_name.to_owned(),
-            SourceMuteAnimation {
+            animation::Tween::new(
                 from,
-                target: if muted { 0.0 } else { 1.0 },
-                started: now,
-            },
+                if muted { 0.0 } else { 1.0 },
+                now,
+                Duration::from_millis(180),
+                animation::Easing::EaseOutCubic,
+            ),
         );
     }
 
@@ -1272,7 +1410,7 @@ impl VantaShell {
 
         self.source_mute_animations.retain(|_, animation| {
             redraw = true;
-            now.duration_since(animation.started) < SourceMuteAnimation::DURATION
+            !animation.is_finished(now)
         });
 
         if redraw {
@@ -1351,7 +1489,7 @@ impl VantaShell {
                 &self
                     .source_mute_animations
                     .iter()
-                    .map(|(name, animation)| (name.clone(), animation.position(Instant::now())))
+                    .map(|(name, animation)| (name.clone(), animation.value(Instant::now())))
                     .collect(),
             );
         }
@@ -2629,6 +2767,13 @@ impl LayerShellHandler for VantaShell {
             self.dock_layer = None;
             eprintln!("vanta-shell: dock surface closed");
         } else if self
+            .notification_layer
+            .as_ref()
+            .is_some_and(|current| current == layer)
+        {
+            self.notification_layer = None;
+            eprintln!("vanta-shell: notification surface closed");
+        } else if self
             .quick_settings_layer
             .as_ref()
             .is_some_and(|current| current == layer)
@@ -2722,6 +2867,34 @@ impl LayerShellHandler for VantaShell {
             if should_draw {
                 self.dock_first_configure = false;
                 let _ = self.draw_dock(false);
+            }
+        } else if self
+            .notification_layer
+            .as_ref()
+            .is_some_and(|current| current == layer)
+        {
+            let old_size = (self.notification_width, self.notification_height);
+
+            if let Some(width) = NonZeroU32::new(suggested_width) {
+                self.notification_width = width.get();
+            }
+            if let Some(height) = NonZeroU32::new(suggested_height) {
+                self.notification_height = height.get();
+            }
+
+            let size_changed = old_size != (self.notification_width, self.notification_height);
+
+            if size_changed {
+                let pool_size =
+                    self.notification_width as usize * self.notification_height as usize * 4;
+                self.notification_pool
+                    .resize(pool_size)
+                    .expect("resize notification shm pool");
+            }
+
+            if self.notification_first_configure || size_changed {
+                self.notification_first_configure = false;
+                self.draw_notification_banner();
             }
         } else if self
             .quick_settings_layer

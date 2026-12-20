@@ -16,9 +16,5 @@ vanta-system = { path = "../vanta-system" }
 vanta-controls = { path = "../vanta-controls" }
 
 [[bin]]
-name = "vanta-settings"
-path = "src/main.rs"
-
-[[bin]]
 name = "vanta-settings-gtk"
 path = "src/gtk_main.rs"

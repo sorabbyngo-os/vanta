@@ -509,7 +509,6 @@ impl Settings {
             "Overview",
             "Appearance",
             "Display",
-            "Windows & Desktop",
             "Network",
             "Bluetooth",
             "Power",
@@ -546,7 +545,6 @@ impl Settings {
             "Overview",
             "Appearance",
             "Display",
-            "Windows & Desktop",
             "Network",
             "Bluetooth",
             "Power",
@@ -583,9 +581,9 @@ impl Settings {
                     "Open Appearance  >",
                 ),
                 (
-                    "Windows & Desktop",
-                    "Layouts, window behavior and workspace settings.",
-                    "Open Window Settings  >",
+                    "Display",
+                    "Screens, resolution, scaling and window layout.",
+                    "Open Display Settings  >",
                 ),
                 (
                     "Network",
@@ -650,8 +648,7 @@ impl Settings {
             let descriptions = [
                 "Configure and explore your desktop.",
                 "Theme, accent colors, transparency and desktop surfaces.",
-                "Display modes, resolution and scaling.",
-                "Window layouts, workspaces, animation and desktop behavior.",
+                "Display modes, resolution, scaling and window layout.",
                 "Network connections and connectivity settings.",
                 "Bluetooth status and paired-device management.",
                 "Power profile, battery information and power behavior.",
@@ -797,7 +794,7 @@ impl Settings {
                     14.0,
                     muted,
                 );
-            } else if self.selected_page == 3 {
+            } else if self.selected_page == 2 {
                 let modes = [
                     (
                         LayoutMode::Adaptive,
@@ -1122,7 +1119,7 @@ impl PointerHandler for Settings {
                 let mut page = None;
 
                 // Sidebar navigation.
-                if (18..248).contains(&x) && (105..481).contains(&y) {
+                if (18..248).contains(&x) && (105..434).contains(&y) {
                     page = Some(((y - 105) / 47) as usize);
                 }
 
@@ -1138,8 +1135,8 @@ impl PointerHandler for Settings {
                         if inside_x && inside_y {
                             page = Some(match index {
                                 0 => 1,
-                                1 => 3,
-                                2 => 4,
+                                1 => 2,
+                                2 => 3,
                                 _ => unreachable!(),
                             });
                             break;
@@ -1183,7 +1180,7 @@ impl PointerHandler for Settings {
                 }
 
                 // Window layout selection uses the same geometry as the rendered cards.
-                if self.selected_page == 3 && self.layout_request_id.is_none() {
+                if self.selected_page == 2 && self.layout_request_id.is_none() {
                     let modes = [
                         LayoutMode::Adaptive,
                         LayoutMode::Manual,
@@ -1217,7 +1214,7 @@ impl PointerHandler for Settings {
                 }
 
                 if let Some(page) = page {
-                    if page < 8 && page != self.selected_page {
+                    if page < 7 && page != self.selected_page {
                         self.selected_page = page;
                         if self.configured {
                             self.draw(conn, qh);

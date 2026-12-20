@@ -148,6 +148,8 @@ pub enum Action {
     },
     ListMinimizedWindows,
     ListWorkspaces,
+    /// Retrieve connected physical displays and their active modes.
+    ListDisplays,
     GetOverviewData,
     CreateWorkspace,
     SwitchWorkspace {
@@ -221,10 +223,37 @@ pub struct OverviewWorkspaceInfo {
     pub windows: Vec<OverviewWindowInfo>,
 }
 
+/// Display information reported by the compositor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// Refresh rate in millihertz (for example, 60000 = 60 Hz).
+    pub refresh_millihz: u32,
+    pub physical_width_mm: Option<u32>,
+    pub physical_height_mm: Option<u32>,
+    /// Modes advertised by this display's connected DRM connector.
+    pub available_modes: Vec<DisplayModeInfo>,
+}
+
+/// A mode supported by a connected display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayModeInfo {
+    pub width: u32,
+    pub height: u32,
+    /// Refresh rate in millihertz.
+    pub refresh_millihz: u32,
+}
+
+/// Result of a compositor action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionResult {
     LayoutMode {
         mode: LayoutMode,
+    },
+    Displays {
+        displays: Vec<DisplayInfo>,
     },
     Ok,
     MinimizedWindows {
@@ -581,6 +610,10 @@ impl Response {
                 | (
                     RequestStatus::Completed,
                     Some(ActionResult::LayoutMode { .. })
+                )
+                | (
+                    RequestStatus::Completed,
+                    Some(ActionResult::Displays { .. })
                 )
                 | (
                     RequestStatus::Completed,

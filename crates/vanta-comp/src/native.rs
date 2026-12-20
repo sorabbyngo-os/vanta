@@ -90,9 +90,11 @@ struct NativeOutput {
     connector: connector::Handle,
     crtc: crtc::Handle,
     mode: Mode,
+    supported_modes: Vec<vanta_ipc::DisplayModeInfo>,
     name: String,
     physical_size: Option<(u32, u32)>,
     serial_number: u32,
+    output: Option<Output>,
     compositor: Option<NativeDrmCompositor>,
 }
 
@@ -114,6 +116,32 @@ pub(crate) struct NativeRendererRegistry {
 }
 
 impl NativeRendererRegistry {
+    pub(crate) fn displays(&self) -> Vec<vanta_ipc::DisplayInfo> {
+        self.devices
+            .borrow()
+            .values()
+            .flat_map(|device| device.outputs.iter())
+            .filter(|output| output.output.is_some())
+            .map(|output| {
+                let (width, height) = output.mode.size();
+                let (physical_width_mm, physical_height_mm) = output
+                    .physical_size
+                    .map(|(width, height)| (Some(width), Some(height)))
+                    .unwrap_or((None, None));
+
+                vanta_ipc::DisplayInfo {
+                    name: output.name.clone(),
+                    width: width as u32,
+                    height: height as u32,
+                    refresh_millihz: output.mode.vrefresh().saturating_mul(1000),
+                    physical_width_mm,
+                    physical_height_mm,
+                    available_modes: output.supported_modes.clone(),
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn import_dmabuf(&self, dmabuf: &Dmabuf) -> bool {
         let Some(node) = *self.active_node.borrow() else {
             return false;
@@ -217,6 +245,22 @@ fn discover_outputs(node: DrmNode, drm: &DrmDevice) -> Result<Vec<NativeOutput>,
             continue;
         };
 
+        let mut supported_modes: Vec<vanta_ipc::DisplayModeInfo> = connector_info
+            .modes()
+            .iter()
+            .map(|mode| {
+                let (width, height) = mode.size();
+                vanta_ipc::DisplayModeInfo {
+                    width: u32::from(width),
+                    height: u32::from(height),
+                    refresh_millihz: mode.vrefresh().saturating_mul(1000),
+                }
+            })
+            .collect();
+
+        supported_modes.sort_by_key(|mode| (mode.width, mode.height, mode.refresh_millihz));
+        supported_modes.dedup();
+
         let mut selected = None;
 
         'encoder_search: for encoder_handle in connector_info.encoders() {
@@ -237,9 +281,11 @@ fn discover_outputs(node: DrmNode, drm: &DrmDevice) -> Result<Vec<NativeOutput>,
                     connector: *connector_handle,
                     crtc: crtc_handle,
                     mode,
+                    supported_modes: supported_modes.clone(),
                     name: connector_info.to_string(),
                     physical_size: connector_info.size(),
                     serial_number: connector_info.interface_id(),
+                    output: None,
                     compositor: None,
                 });
 
@@ -306,202 +352,215 @@ fn initialize_native_renderer(
 fn sync_native_output(
     state: &mut Vanta,
     devices: &mut HashMap<DrmNode, NativeDrmDevice>,
-    global: &mut Option<GlobalId>,
+    globals: &mut Vec<GlobalId>,
 ) {
-    // Drop existing DRM compositors before replacing the output or its surface.
-    for device in devices.values_mut() {
-        for native_output in &mut device.outputs {
-            native_output.compositor.take();
-        }
-    }
-
-    if let Some(id) = global.take() {
+    // Remove every previously published native output before rebuilding topology.
+    for id in globals.drain(..) {
         state.display_handle.remove_global::<Vanta>(id);
     }
 
-    if let Some(previous) = state.output.take() {
-        state.space.unmap_output(&previous);
+    let previous_outputs: Vec<Output> = state.space.outputs().cloned().collect();
+    for output in previous_outputs {
+        state.space.unmap_output(&output);
+    }
+
+    state.output = None;
+
+    for device in devices.values_mut() {
+        for native_output in &mut device.outputs {
+            native_output.compositor.take();
+            native_output.output = None;
+        }
     }
 
     if let Some(registry) = &state.native_renderer_registry {
         *registry.active_node.borrow_mut() = None;
     }
 
-    let candidate = devices.iter().find_map(|(node, device)| {
-        if device.renderer.is_none() {
-            return None;
-        }
-
-        device.outputs.first().map(|native_output| {
-            (
-                *node,
-                native_output.connector,
-                native_output.crtc,
-                native_output.mode,
-                native_output.name.clone(),
-                native_output.physical_size,
-                native_output.serial_number,
-            )
+    // Snapshot connector metadata so each output can be initialized independently.
+    let candidates: Vec<_> = devices
+        .iter()
+        .filter(|(_, device)| device.renderer.is_some())
+        .flat_map(|(node, device)| {
+            device.outputs.iter().map(move |native_output| {
+                (
+                    *node,
+                    native_output.connector,
+                    native_output.crtc,
+                    native_output.mode,
+                    native_output.name.clone(),
+                    native_output.physical_size,
+                    native_output.serial_number,
+                )
+            })
         })
-    });
+        .collect();
 
-    let Some((node, connector, crtc, drm_mode, name, physical_size, serial_number)) = candidate
-    else {
+    if candidates.is_empty() {
         state.relayout_windows();
-        info!("No active native DRM output is currently available");
+        info!("No active native DRM outputs are currently available");
         return;
-    };
-
-    if let Some(registry) = &state.native_renderer_registry {
-        *registry.active_node.borrow_mut() = Some(node);
     }
 
-    let (width, height) = drm_mode.size();
-    let refresh = i32::try_from(drm_mode.vrefresh().saturating_mul(1000)).unwrap_or(60_000);
+    let mut next_x = 0i32;
+    let mut first_output = None;
+    let mut initialized = 0usize;
 
-    let physical_size = physical_size
-        .map(|(width, height)| {
-            (
-                i32::try_from(width).unwrap_or(0),
-                i32::try_from(height).unwrap_or(0),
-            )
-        })
-        .unwrap_or((0, 0));
+    for (node, connector, crtc, drm_mode, name, physical_size, serial_number) in candidates {
+        let (width, height) = drm_mode.size();
+        let refresh = i32::try_from(drm_mode.vrefresh().saturating_mul(1000)).unwrap_or(60_000);
 
-    let mode = OutputMode {
-        size: (i32::from(width), i32::from(height)).into(),
-        refresh,
-    };
+        let physical_size = physical_size
+            .map(|(width, height)| {
+                (
+                    i32::try_from(width).unwrap_or(0),
+                    i32::try_from(height).unwrap_or(0),
+                )
+            })
+            .unwrap_or((0, 0));
 
-    let output = Output::new(
-        name.clone(),
-        PhysicalProperties {
-            size: physical_size.into(),
-            subpixel: Subpixel::Unknown,
-            make: "Sorabbyngo".into(),
-            model: name.clone(),
-            serial_number: serial_number.to_string(),
-        },
-    );
+        let mode = OutputMode {
+            size: (i32::from(width), i32::from(height)).into(),
+            refresh,
+        };
 
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Normal),
-        None,
-        Some((0, 0).into()),
-    );
-    output.set_preferred(mode);
-
-    let Some(device) = devices.get_mut(&node) else {
-        warn!(
-            ?node,
-            "Selected native DRM device disappeared during output setup"
+        let output = Output::new(
+            name.clone(),
+            PhysicalProperties {
+                size: physical_size.into(),
+                subpixel: Subpixel::Unknown,
+                make: "Sorabbyngo".into(),
+                model: name.clone(),
+                serial_number: serial_number.to_string(),
+            },
         );
-        state.relayout_windows();
-        return;
-    };
 
-    let surface = match device.drm.create_surface(crtc, drm_mode, &[connector]) {
-        Ok(surface) => surface,
-        Err(err) => {
-            warn!(?node, ?err, connector = %name, "Failed to create native DRM surface");
-            state.relayout_windows();
-            return;
+        output.change_current_state(
+            Some(mode),
+            Some(Transform::Normal),
+            None,
+            Some((next_x, 0).into()),
+        );
+        output.set_preferred(mode);
+
+        let Some(device) = devices.get_mut(&node) else {
+            warn!(?node, "Native DRM device disappeared during output setup");
+            continue;
+        };
+
+        let surface = match device.drm.create_surface(crtc, drm_mode, &[connector]) {
+            Ok(surface) => surface,
+            Err(err) => {
+                warn!(?node, ?err, connector = %name, "Failed to create native DRM surface");
+                continue;
+            }
+        };
+
+        let Some(renderer) = device.renderer.as_ref() else {
+            warn!(?node, connector = %name, "Native renderer unavailable during output setup");
+            continue;
+        };
+
+        let renderer_formats = renderer.dmabuf_formats();
+        let render_node = node
+            .node_with_type(NodeType::Render)
+            .and_then(Result::ok)
+            .unwrap_or(node);
+
+        match DmabufFeedbackBuilder::new(render_node.dev_id(), renderer_formats.clone()).build() {
+            Ok(feedback) => {
+                if let Some(global) = state.dmabuf_global {
+                    state.dmabuf_state.set_default_feedback(&global, &feedback);
+                } else {
+                    state.dmabuf_global = Some(
+                        state
+                            .dmabuf_state
+                            .create_global_with_default_feedback::<Vanta>(
+                                &state.display_handle,
+                                &feedback,
+                            ),
+                    );
+                }
+            }
+            Err(err) => warn!(?node, ?err, "Failed to build native DMA-BUF feedback"),
         }
-    };
 
-    let Some(renderer) = device.renderer.as_ref() else {
-        warn!(?node, "Native renderer disappeared during output setup");
-        state.relayout_windows();
-        return;
-    };
+        let allocator = GbmAllocator::new(
+            device._gbm.clone(),
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        );
+        let framebuffer_exporter =
+            GbmFramebufferExporter::new(device._gbm.clone(), NodeFilter::None);
 
-    let renderer_formats = renderer.dmabuf_formats();
+        let compositor = match DrmCompositor::new(
+            &output,
+            surface,
+            None,
+            allocator,
+            framebuffer_exporter,
+            [Fourcc::Argb8888],
+            renderer_formats.into_iter(),
+            device.drm.cursor_size(),
+            Some(device._gbm.clone()),
+        ) {
+            Ok(compositor) => compositor,
+            Err(err) => {
+                warn!(?node, ?err, connector = %name, "Failed to initialize native DRM compositor");
+                continue;
+            }
+        };
 
-    let render_node = node
-        .node_with_type(NodeType::Render)
-        .and_then(Result::ok)
-        .unwrap_or(node);
+        let Some(native_output) = device
+            .outputs
+            .iter_mut()
+            .find(|item| item.connector == connector && item.crtc == crtc)
+        else {
+            warn!(?node, connector = %name, "Native output disappeared during compositor setup");
+            continue;
+        };
 
-    match DmabufFeedbackBuilder::new(render_node.dev_id(), renderer_formats.clone()).build() {
-        Ok(feedback) => {
-            if let Some(global) = state.dmabuf_global {
-                state.dmabuf_state.set_default_feedback(&global, &feedback);
-            } else {
-                state.dmabuf_global = Some(
-                    state
-                        .dmabuf_state
-                        .create_global_with_default_feedback::<Vanta>(
-                            &state.display_handle,
-                            &feedback,
-                        ),
-                );
+        native_output.output = Some(output.clone());
+        native_output.compositor = Some(compositor);
+
+        globals.push(output.create_global::<Vanta>(&state.display_handle));
+        state.space.map_output(&output, (next_x, 0));
+
+        {
+            let mut layer_map = smithay::desktop::layer_map_for_output(&output);
+            layer_map.arrange();
+        }
+
+        if first_output.is_none() {
+            first_output = Some(output.clone());
+            if let Some(registry) = &state.native_renderer_registry {
+                *registry.active_node.borrow_mut() = Some(node);
             }
         }
-        Err(err) => {
-            warn!(?node, ?err, "Failed to build native DMA-BUF feedback");
-        }
-    }
-    let allocator = GbmAllocator::new(
-        device._gbm.clone(),
-        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-    );
-    let framebuffer_exporter = GbmFramebufferExporter::new(device._gbm.clone(), NodeFilter::None);
 
-    let mut compositor = match DrmCompositor::new(
-        &output,
-        surface,
-        None,
-        allocator,
-        framebuffer_exporter,
-        [Fourcc::Argb8888],
-        renderer_formats.into_iter(),
-        device.drm.cursor_size(),
-        Some(device._gbm.clone()),
-    ) {
-        Ok(compositor) => compositor,
-        Err(err) => {
-            warn!(?node, ?err, connector = %name, "Failed to initialize native DRM compositor");
-            state.relayout_windows();
-            return;
-        }
-    };
+        next_x = next_x.saturating_add(i32::from(width));
+        initialized += 1;
 
-    let Some(native_output) = device
-        .outputs
-        .iter_mut()
-        .find(|native_output| native_output.connector == connector && native_output.crtc == crtc)
-    else {
-        warn!(?node, connector = %name, "Selected native output disappeared during compositor setup");
-        state.relayout_windows();
-        return;
-    };
+        info!(
+            ?node,
+            connector = %name,
+            width,
+            height,
+            refresh_millihz = refresh,
+            "Initialized native DRM compositor and published Wayland output"
+        );
 
-    native_output.compositor = Some(compositor);
-
-    *global = Some(output.create_global::<Vanta>(&state.display_handle));
-    state.space.map_output(&output, (0, 0));
-
-    // Arrange layer-shell surfaces against the newly mapped native output.
-    {
-        let mut layer_map = smithay::desktop::layer_map_for_output(&output);
-        layer_map.arrange();
+        render_native_scene(state, node, crtc, devices);
     }
 
-    state.output = Some(output);
+    state.output = first_output;
     state.relayout_windows();
 
-    render_native_scene(state, node, crtc, devices);
-
     info!(
-        ?node,
-        connector = %name,
-        width,
-        height,
-        refresh_millihz = refresh,
-        "Initialized native DRM compositor and published Wayland output"
+        initialized,
+        "Native multi-monitor output synchronization complete"
     );
 }
+
 fn render_native_scene(
     state: &mut Vanta,
     node: DrmNode,
@@ -513,10 +572,14 @@ fn render_native_scene(
     let log_layer_diagnostics =
         LAYER_DIAGNOSTIC_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 0;
 
-    let Some(output) = state.output.as_ref() else {
+    let Some(output) = devices
+        .get(&node)
+        .and_then(|device| device.outputs.iter().find(|item| item.crtc == crtc))
+        .and_then(|native_output| native_output.output.clone())
+    else {
         return;
     };
-    let Some(output_geometry) = state.space.output_geometry(output) else {
+    let Some(output_geometry) = state.space.output_geometry(&output) else {
         return;
     };
 
@@ -813,7 +876,7 @@ fn render_native_scene(
     }
 
     let (front_layers, back_layers) = {
-        let layer_map = smithay::desktop::layer_map_for_output(output);
+        let layer_map = smithay::desktop::layer_map_for_output(&output);
 
         if log_layer_diagnostics {
             info!(
@@ -1258,7 +1321,7 @@ pub(crate) fn init_native(
     let session_for_events = Rc::clone(&session);
     let devices_for_events = Rc::clone(&devices);
     let paths_for_events = Rc::clone(&device_paths);
-    let native_output_global: Rc<RefCell<Option<GlobalId>>> = Rc::new(RefCell::new(None));
+    let native_output_global: Rc<RefCell<Vec<GlobalId>>> = Rc::new(RefCell::new(Vec::new()));
     let output_global_for_session = Rc::clone(&native_output_global);
     let output_global_for_udev = Rc::clone(&native_output_global);
     let handle = event_loop.handle();

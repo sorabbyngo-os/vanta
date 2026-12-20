@@ -1,4 +1,6 @@
 use super::{font::FontRenderer, primitives::Canvas, theme::Theme};
+use crate::widgets::button::{Button, ButtonState};
+use crate::widgets::slider::{Slider, SliderStyle};
 
 const MAX_VISIBLE_WORKSPACES: u32 = 10;
 
@@ -191,18 +193,28 @@ pub fn draw(
     }
 
     let mute_hovered = action_hovered == Some(ControlAction::ToggleMute);
-    let mute_surface = if state.audio_muted {
-        if mute_hovered {
-            0xFF347FB9
+    let mute_active = state.audio_muted;
+
+    Button {
+        x: w - 118.0,
+        y: 14.0,
+        width: 62.0,
+        height: 30.0,
+        radius: 15.0,
+        state: if mute_active {
+            ButtonState::Active
+        } else if mute_hovered {
+            ButtonState::Hovered
         } else {
-            0xFF286FA8
-        }
-    } else if mute_hovered {
-        0xFF465666
-    } else {
-        0xFF343D49
-    };
-    canvas.rounded_rect_f(w - 118.0, 14.0, 62.0, 30.0, 15.0, mute_surface);
+            ButtonState::Normal
+        },
+        normal_color: 0xFF343D49,
+        hovered_color: 0xFF465666,
+        pressed_color: 0xFF465666,
+        active_color: 0xFF286FA8,
+        disabled_color: 0xFF343D49,
+    }
+    .draw(canvas);
     font.draw_text(
         canvas,
         w - 107.0,
@@ -662,21 +674,16 @@ pub fn draw(
     );
 
     if output_available {
-        let fraction = output_volume as f32 / 150.0;
-        canvas.rounded_rect_f(44.0, output_y + 37.0, 288.0, 4.0, 2.0, 0xFF252D38);
-        canvas.rounded_rect_f(44.0, output_y + 38.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
-        canvas.rounded_rect_f(
-            44.0,
-            output_y + 37.0,
-            288.0 * fraction,
-            4.0,
-            2.0,
-            colors.accent,
-        );
-        let thumb = 44.0 + 288.0 * fraction;
-        canvas.rounded_rect_f(thumb - 6.0, output_y + 32.0, 12.0, 14.0, 6.0, 0x604A91D0);
-        canvas.rounded_rect_f(thumb - 4.0, output_y + 33.0, 8.0, 12.0, 4.0, 0xFFFFFFFF);
-        canvas.rounded_rect_f(thumb - 3.0, output_y + 35.0, 6.0, 1.0, 0.5, 0x55FFFFFF);
+        Slider {
+            x: 44.0,
+            y: output_y + 37.0,
+            width: 288.0,
+            value: output_volume,
+            max: 150,
+            accent_color: colors.accent,
+            style: SliderStyle::Standard,
+        }
+        .draw(canvas);
     }
 
     // Brightness follows the connectivity tiles.
@@ -705,41 +712,16 @@ pub fn draw(
     );
 
     if state.brightness_percent.is_some() {
-        canvas.rounded_rect_f(44.0, brightness_y + 37.0, 288.0, 4.0, 2.0, 0xFF252D38);
-        canvas.rounded_rect_f(44.0, brightness_y + 38.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
-        canvas.rounded_rect_f(
-            44.0,
-            brightness_y + 37.0,
-            288.0 * brightness as f32 / 100.0,
-            4.0,
-            2.0,
-            colors.accent,
-        );
-        let brightness_thumb = 44.0 + 288.0 * brightness as f32 / 100.0;
-        canvas.rounded_rect_f(
-            brightness_thumb - 6.0,
-            brightness_y + 32.0,
-            12.0,
-            14.0,
-            6.0,
-            0x604A91D0,
-        );
-        canvas.rounded_rect_f(
-            brightness_thumb - 4.0,
-            brightness_y + 33.0,
-            8.0,
-            12.0,
-            4.0,
-            0xFFFFFFFF,
-        );
-        canvas.rounded_rect_f(
-            brightness_thumb - 3.0,
-            brightness_y + 35.0,
-            6.0,
-            1.0,
-            0.5,
-            0x55FFFFFF,
-        );
+        Slider {
+            x: 44.0,
+            y: brightness_y + 37.0,
+            width: 288.0,
+            value: brightness,
+            max: 100,
+            accent_color: colors.accent,
+            style: SliderStyle::Standard,
+        }
+        .draw(canvas);
     }
 
     // Keep the utility area as a two-row grid. Compress it when many
@@ -807,8 +789,24 @@ pub fn draw(
 
     for (x, y, tile_width, tile_height, label, action) in tiles {
         let hovered = action_hovered == Some(action.clone());
-        let surface = if hovered { 0xD0445364 } else { 0xB8323944 };
-        canvas.rounded_rect_f(x, y, tile_width, tile_height, 14.0, surface);
+        Button {
+            x,
+            y,
+            width: tile_width,
+            height: tile_height,
+            radius: 14.0,
+            state: if hovered {
+                ButtonState::Hovered
+            } else {
+                ButtonState::Normal
+            },
+            normal_color: 0xB8323944,
+            hovered_color: 0xD0445364,
+            pressed_color: 0xD0445364,
+            active_color: 0xB8323944,
+            disabled_color: 0xB8323944,
+        }
+        .draw(canvas);
         font.draw_text(
             canvas,
             x + 10.0,
@@ -1169,20 +1167,16 @@ fn draw_feature_popup(
                     colors.text,
                     10.0,
                 );
-                canvas.rounded_rect_f(44.0, 173.0, 288.0, 7.0, 3.5, 0xFF252D38);
-                canvas.rounded_rect_f(44.0, 174.0, 288.0, 1.0, 0.5, 0x35FFFFFF);
-                canvas.rounded_rect_f(
-                    44.0,
-                    173.0,
-                    288.0 * value.min(100) as f32 / 100.0,
-                    7.0,
-                    3.5,
-                    colors.accent,
-                );
-                let thumb = 44.0 + 288.0 * value.min(100) as f32 / 100.0;
-                canvas.rounded_rect_f(thumb - 8.0, 167.0, 16.0, 19.0, 8.0, 0x604A91D0);
-                canvas.rounded_rect_f(thumb - 6.0, 168.0, 12.0, 17.0, 6.0, 0xFFFFFFFF);
-                canvas.rounded_rect_f(thumb - 4.0, 170.0, 8.0, 2.0, 1.0, 0x55FFFFFF);
+                Slider {
+                    x: 44.0,
+                    y: 173.0,
+                    width: 288.0,
+                    value,
+                    max: 100,
+                    accent_color: colors.accent,
+                    style: SliderStyle::Brightness,
+                }
+                .draw(canvas);
             } else {
                 font.draw_text(
                     canvas,
@@ -1207,17 +1201,16 @@ fn draw_feature_popup(
                 10.0,
             );
             let master = state.system_volume_percent.min(100);
-            canvas.rounded_rect_f(44.0, 162.0, 288.0, 5.0, 2.5, 0xFF252D38);
-            canvas.rounded_rect_f(
-                44.0,
-                162.0,
-                288.0 * master as f32 / 100.0,
-                5.0,
-                2.5,
-                colors.accent,
-            );
-            let thumb = 44.0 + 288.0 * master as f32 / 100.0;
-            canvas.rounded_rect_f(thumb - 6.0, 157.0, 12.0, 15.0, 6.0, 0xFFFFFFFF);
+            Slider {
+                x: 44.0,
+                y: 162.0,
+                width: 288.0,
+                value: master,
+                max: 100,
+                accent_color: colors.accent,
+                style: SliderStyle::Master,
+            }
+            .draw(canvas);
 
             font.draw_text(
                 canvas,
@@ -1258,17 +1251,16 @@ fn draw_feature_popup(
                         colors.text_muted,
                         9.0,
                     );
-                    canvas.rounded_rect_f(82.0, y + 34.0, 250.0, 5.0, 2.5, 0xFF252D38);
-                    canvas.rounded_rect_f(
-                        82.0,
-                        y + 34.0,
-                        250.0 * output.volume_percent.min(150) as f32 / 150.0,
-                        5.0,
-                        2.5,
-                        colors.accent,
-                    );
-                    let thumb = 82.0 + 250.0 * output.volume_percent.min(150) as f32 / 150.0;
-                    canvas.rounded_rect_f(thumb - 5.0, y + 29.0, 10.0, 15.0, 5.0, 0xFFFFFFFF);
+                    Slider {
+                        x: 82.0,
+                        y: y + 34.0,
+                        width: 250.0,
+                        value: output.volume_percent,
+                        max: 150,
+                        accent_color: colors.accent,
+                        style: SliderStyle::Device,
+                    }
+                    .draw(canvas);
                 }
                 if state.outputs.len() > 3 {
                     font.draw_text(
@@ -1319,21 +1311,20 @@ fn draw_feature_popup(
                         .unwrap_or(if input.muted { 0.0 } else { 1.0 })
                         .clamp(0.0, 1.0);
 
-                    // Sliding microphone mute switch.
-                    canvas.rounded_rect_f(
-                        286.0,
-                        y + 5.0,
-                        46.0,
-                        20.0,
-                        10.0,
-                        if input.muted {
+                    crate::widgets::switch::Switch {
+                        x: 286.0,
+                        y: y + 5.0,
+                        width: 46.0,
+                        height: 20.0,
+                        position,
+                        track_color: if input.muted {
                             colors.quick_active
                         } else {
                             colors.accent
                         },
-                    );
-                    let thumb_x = 289.0 + position * 24.0;
-                    canvas.rounded_rect_f(thumb_x, y + 7.0, 16.0, 16.0, 8.0, 0xFFF5F7FA);
+                        thumb_color: 0xFFF5F7FA,
+                    }
+                    .draw(canvas);
                     font.draw_text(
                         canvas,
                         44.0,
@@ -1342,17 +1333,16 @@ fn draw_feature_popup(
                         colors.text_muted,
                         9.0,
                     );
-                    canvas.rounded_rect_f(82.0, y + 34.0, 250.0, 5.0, 2.5, 0xFF252D38);
-                    canvas.rounded_rect_f(
-                        82.0,
-                        y + 34.0,
-                        250.0 * input.volume_percent.min(150) as f32 / 150.0,
-                        5.0,
-                        2.5,
-                        colors.accent,
-                    );
-                    let thumb = 82.0 + 250.0 * input.volume_percent.min(150) as f32 / 150.0;
-                    canvas.rounded_rect_f(thumb - 5.0, y + 29.0, 10.0, 15.0, 5.0, 0xFFFFFFFF);
+                    Slider {
+                        x: 82.0,
+                        y: y + 34.0,
+                        width: 250.0,
+                        value: input.volume_percent,
+                        max: 150,
+                        accent_color: colors.accent,
+                        style: SliderStyle::Device,
+                    }
+                    .draw(canvas);
                 }
                 if state.inputs.len() > 3 {
                     font.draw_text(
@@ -1571,27 +1561,16 @@ fn draw_tile(
     font.draw_text(canvas, x + 14.0, y + 49.0, status, colors.text_muted, 10.0);
 
     let switch_x = x + width - 43.0;
-    canvas.rounded_rect_f(
-        switch_x,
-        y + 22.0,
-        30.0,
-        18.0,
-        9.0,
-        if active { 0xFF174F7D } else { 0xFF252B34 },
-    );
-    canvas.rounded_rect_f(switch_x + 1.0, y + 23.0, 28.0, 1.0, 0.5, 0x30FFFFFF);
-    canvas.rounded_rect_f(
-        if active {
-            switch_x + 15.0
-        } else {
-            switch_x + 3.0
-        },
-        y + 25.0,
-        12.0,
-        12.0,
-        6.0,
-        colors.text,
-    );
+    crate::widgets::switch::Switch {
+        x: switch_x,
+        y: y + 22.0,
+        width: 30.0,
+        height: 18.0,
+        position: if active { 1.0 } else { 0.0 },
+        track_color: if active { 0xFF174F7D } else { 0xFF252B34 },
+        thumb_color: colors.text,
+    }
+    .draw(canvas);
 }
 
 fn draw_connectivity_tile(

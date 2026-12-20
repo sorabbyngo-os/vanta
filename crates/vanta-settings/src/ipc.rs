@@ -97,7 +97,7 @@ fn socket_path() -> Result<PathBuf, String> {
     Ok(PathBuf::from(runtime_dir).join("vanta-ipc.sock"))
 }
 
-fn perform_request(request_id: u64, action: Action) -> Result<Response, String> {
+pub(crate) fn perform_request(request_id: u64, action: Action) -> Result<Response, String> {
     let request = Request {
         protocol_version: PROTOCOL_VERSION,
         request_id,

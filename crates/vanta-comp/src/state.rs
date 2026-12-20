@@ -1648,6 +1648,50 @@ impl Vanta {
                 )
             }
 
+            Action::ListDisplays => {
+                let native_displays = self
+                    .native_renderer_registry
+                    .as_ref()
+                    .map(crate::native::NativeRendererRegistry::displays)
+                    .unwrap_or_default();
+
+                let displays = if !native_displays.is_empty() {
+                    native_displays
+                } else {
+                    self.output
+                        .as_ref()
+                        .and_then(|output| {
+                            output.current_mode().map(|mode| {
+                                let physical = output.physical_properties();
+
+                                vec![vanta_ipc::DisplayInfo {
+                                    name: output.name(),
+                                    width: u32::try_from(mode.size.w).unwrap_or_default(),
+                                    height: u32::try_from(mode.size.h).unwrap_or_default(),
+                                    refresh_millihz: u32::try_from(mode.refresh)
+                                        .unwrap_or_default(),
+                                    physical_width_mm: (physical.size.w > 0)
+                                        .then_some(physical.size.w as u32),
+                                    physical_height_mm: (physical.size.h > 0)
+                                        .then_some(physical.size.h as u32),
+                                    available_modes: vec![vanta_ipc::DisplayModeInfo {
+                                        width: u32::try_from(mode.size.w).unwrap_or_default(),
+                                        height: u32::try_from(mode.size.h).unwrap_or_default(),
+                                        refresh_millihz: u32::try_from(mode.refresh)
+                                            .unwrap_or_default(),
+                                    }],
+                                }]
+                            })
+                        })
+                        .unwrap_or_default()
+                };
+
+                response(
+                    RequestStatus::Completed,
+                    ActionResult::Displays { displays },
+                )
+            }
+
             Action::ListWorkspaces => {
                 let (count, active_index) = self.workspace_state();
                 response(
