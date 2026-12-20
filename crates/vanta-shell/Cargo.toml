@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+vanta-notifications = { path = "../vanta-notifications" }
 smithay-client-toolkit = "0.21"
 wayland-client = "0.31"
 vanta-ipc = { path = "../vanta-ipc" }

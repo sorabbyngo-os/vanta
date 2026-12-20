@@ -2846,6 +2846,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vanta-notifications"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "zbus",
+]
+
+[[package]]
 name = "vanta-settings"
 version = "0.1.0"
 dependencies = [
@@ -2875,6 +2883,7 @@ dependencies = [
  "vanta-controls",
  "vanta-controls-client",
  "vanta-ipc",
+ "vanta-notifications",
  "vanta-system",
  "wayland-client",
 ]

@@ -140,6 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut children = ChildProcesses {
         controls: Some(spawn_controls_service()?),
+        notifications: Some(spawn_notifications_service()?),
         shell: None,
         spatial: None,
     };
@@ -186,6 +187,7 @@ fn init_logging() {
 
 struct ChildProcesses {
     controls: Option<std::process::Child>,
+    notifications: Option<std::process::Child>,
     shell: Option<std::process::Child>,
     spatial: Option<std::process::Child>,
 }
@@ -194,6 +196,7 @@ impl Drop for ChildProcesses {
     fn drop(&mut self) {
         stop_child(&mut self.shell, "vanta-shell");
         stop_child(&mut self.spatial, "Vanta Spatial");
+        stop_child(&mut self.notifications, "vanta-notifications");
         stop_child(&mut self.controls, "vanta-controls-service");
     }
 }
@@ -296,6 +299,37 @@ fn spawn_controls_service() -> std::io::Result<std::process::Child> {
     let child = command.spawn()?;
     eprintln!(
         "vanta-comp: started vanta-controls-service (pid {})",
+        child.id()
+    );
+    Ok(child)
+}
+
+fn spawn_notifications_service() -> std::io::Result<std::process::Child> {
+    let service_path = std::env::current_exe()?
+        .parent()
+        .map(|dir| dir.join("vanta-notifications"))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "cannot determine notifications service executable path",
+            )
+        })?;
+
+    if !service_path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "notifications service executable not found at {}; build with cargo build -p vanta-notifications",
+                service_path.display()
+            ),
+        ));
+    }
+
+    let mut command = std::process::Command::new(&service_path);
+    configure_child_command(&mut command);
+    let child = command.spawn()?;
+    eprintln!(
+        "vanta-comp: started vanta-notifications (pid {})",
         child.id()
     );
     Ok(child)

@@ -1,0 +1,13 @@
+[package]
+name = "vanta-notifications"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+futures-util = "0.3"
+zbus = {
+    version = "6.3",
+    default-features = false,
+    features = ["default-rt", "proxy", "service"]
+}
