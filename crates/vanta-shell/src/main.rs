@@ -292,6 +292,8 @@ fn main() {
         application_grid_search_focused: false,
         quick_settings_expanded: render::quick_settings::ConnectivityPanel::None,
         quick_settings_action_hovered: None,
+        quick_settings_action_pressed: None,
+        quick_settings_pointer_down: false,
         control_state: render::quick_settings::ControlState::default(),
         volume_slider_dragging: false,
         last_volume_slider_percent: None,
@@ -549,6 +551,8 @@ struct VantaShell {
     application_grid_search_focused: bool,
     quick_settings_expanded: render::quick_settings::ConnectivityPanel,
     quick_settings_action_hovered: Option<render::quick_settings::ControlAction>,
+    quick_settings_action_pressed: Option<render::quick_settings::ControlAction>,
+    quick_settings_pointer_down: bool,
     control_state: render::quick_settings::ControlState,
     control_worker: control_worker::ControlWorker,
     _notification_worker: notification_worker::NotificationWorker,
@@ -762,16 +766,15 @@ impl VantaShell {
                 let now = Instant::now();
                 self.active_notification = Some(notification);
                 self.notification_deadline = Some(now + Duration::from_secs(5));
-                self.animation_manager.start(
+                let opacity = self.animation_manager.retarget(
                     animation::AnimationId::NotificationOpacity,
-                    animation::Tween::new(
-                        self.notification_opacity,
-                        1.0,
-                        now,
-                        Duration::from_millis(180),
-                        animation::Easing::EaseOutCubic,
-                    ),
+                    self.notification_opacity,
+                    1.0,
+                    now,
+                    Duration::from_millis(180),
+                    animation::Easing::EaseOutCubic,
                 );
+                self.notification_opacity = opacity;
                 self.draw_notification_banner();
             }
             vanta_notifications::NotificationEvent::Closed { id, reason } => {
@@ -784,16 +787,15 @@ impl VantaShell {
                 {
                     let now = Instant::now();
                     self.notification_deadline = None;
-                    self.animation_manager.start(
+                    let opacity = self.animation_manager.retarget(
                         animation::AnimationId::NotificationOpacity,
-                        animation::Tween::new(
-                            self.notification_opacity,
-                            0.0,
-                            now,
-                            Duration::from_millis(180),
-                            animation::Easing::EaseInOutCubic,
-                        ),
+                        self.notification_opacity,
+                        0.0,
+                        now,
+                        Duration::from_millis(180),
+                        animation::Easing::EaseInOutCubic,
                     );
+                    self.notification_opacity = opacity;
                 }
             }
             vanta_notifications::NotificationEvent::ActionInvoked { id, action_key } => {
@@ -816,16 +818,15 @@ impl VantaShell {
             self.notification_deadline = None;
 
             if self.active_notification.is_some() {
-                self.animation_manager.start(
+                let opacity = self.animation_manager.retarget(
                     animation::AnimationId::NotificationOpacity,
-                    animation::Tween::new(
-                        self.notification_opacity,
-                        0.0,
-                        now,
-                        Duration::from_millis(180),
-                        animation::Easing::EaseInOutCubic,
-                    ),
+                    self.notification_opacity,
+                    0.0,
+                    now,
+                    Duration::from_millis(180),
+                    animation::Easing::EaseInOutCubic,
                 );
+                self.notification_opacity = opacity;
             }
         }
 
@@ -1446,36 +1447,32 @@ impl VantaShell {
         self.quick_settings_first_configure = true;
         self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
         self.quick_settings_action_hovered = None;
+        self.quick_settings_action_pressed = None;
+        self.quick_settings_pointer_down = false;
     }
 
     fn start_source_mute_animation(&mut self, source_name: &str, muted: bool) {
         let now = Instant::now();
         let id = animation::AnimationId::SourceMute(source_name.to_owned());
 
-        let from = self
-            .animation_manager
-            .value(&id, now)
-            .or_else(|| {
-                self.control_state
-                    .inputs
-                    .iter()
-                    .find(|input| input.name == source_name)
-                    .map(|input| if input.muted { 0.0 } else { 1.0 })
-            })
+        let fallback_from = self
+            .control_state
+            .inputs
+            .iter()
+            .find(|input| input.name == source_name)
+            .map(|input| if input.muted { 0.0 } else { 1.0 })
             .unwrap_or(if muted { 1.0 } else { 0.0 });
 
-        self.source_mute_values.insert(source_name.to_owned(), from);
-
-        self.animation_manager.start(
+        let from = self.animation_manager.retarget(
             id,
-            animation::Tween::new(
-                from,
-                if muted { 0.0 } else { 1.0 },
-                now,
-                Duration::from_millis(180),
-                animation::Easing::EaseOutCubic,
-            ),
+            fallback_from,
+            if muted { 0.0 } else { 1.0 },
+            now,
+            Duration::from_millis(180),
+            animation::Easing::EaseOutCubic,
         );
+
+        self.source_mute_values.insert(source_name.to_owned(), from);
     }
 
     fn request_quick_settings_redraw(&mut self) {
@@ -1546,6 +1543,7 @@ impl VantaShell {
                 &self.theme,
                 self.quick_settings_expanded,
                 self.quick_settings_action_hovered.clone(),
+                self.quick_settings_action_pressed.clone(),
                 &self.source_mute_values,
             );
         }
@@ -2431,7 +2429,36 @@ impl PointerHandler for VantaShell {
                 };
 
                 if next_action_hovered != self.quick_settings_action_hovered {
-                    self.quick_settings_action_hovered = next_action_hovered;
+                    self.quick_settings_action_hovered = next_action_hovered.clone();
+                    self.request_quick_settings_redraw();
+                }
+
+                let next_action_pressed = match &event.kind {
+                    PointerEventKind::Press {
+                        button: BTN_LEFT, ..
+                    } => {
+                        self.quick_settings_pointer_down = true;
+                        render::quick_settings::hit_test(
+                            self.quick_settings_width,
+                            self.quick_settings_height,
+                            x,
+                            y,
+                            self.workspace_count,
+                            self.quick_settings_expanded,
+                            &self.control_state,
+                            self.power_snapshot.as_ref(),
+                            self.power_confirmation,
+                        )
+                    }
+                    PointerEventKind::Motion { .. } if self.quick_settings_pointer_down => {
+                        next_action_hovered.clone()
+                    }
+                    PointerEventKind::Leave { .. } => None,
+                    _ => self.quick_settings_action_pressed.clone(),
+                };
+
+                if next_action_pressed != self.quick_settings_action_pressed {
+                    self.quick_settings_action_pressed = next_action_pressed;
                     self.request_quick_settings_redraw();
                 }
 
@@ -2523,6 +2550,13 @@ impl PointerHandler for VantaShell {
                     ..
                 }
             ) {
+                if self.quick_settings_pointer_down || self.quick_settings_action_pressed.is_some()
+                {
+                    self.quick_settings_pointer_down = false;
+                    self.quick_settings_action_pressed = None;
+                    self.request_quick_settings_redraw();
+                }
+
                 if self.output_volume_slider_dragging {
                     if let Some(percent) = self.last_output_volume_slider_percent {
                         let action =

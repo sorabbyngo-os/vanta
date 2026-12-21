@@ -164,6 +164,7 @@ pub fn draw(
     colors: &Theme,
     expanded: ConnectivityPanel,
     action_hovered: Option<ControlAction>,
+    action_pressed: Option<ControlAction>,
     source_mute_positions: &std::collections::HashMap<String, f32>,
 ) {
     if width < 100 || height < 100 {
@@ -193,6 +194,7 @@ pub fn draw(
     }
 
     let mute_hovered = action_hovered == Some(ControlAction::ToggleMute);
+    let mute_pressed = action_pressed == Some(ControlAction::ToggleMute);
     let mute_active = state.audio_muted;
 
     Button {
@@ -201,7 +203,9 @@ pub fn draw(
         width: 62.0,
         height: 30.0,
         radius: 15.0,
-        state: if mute_active {
+        state: if mute_pressed {
+            ButtonState::Pressed
+        } else if mute_active {
             ButtonState::Active
         } else if mute_hovered {
             ButtonState::Hovered
@@ -572,6 +576,12 @@ pub fn draw(
                 "Off"
             },
             state.wifi_enabled,
+            action_pressed.as_ref().is_some_and(|action| {
+                matches!(
+                    action,
+                    ControlAction::ToggleWifi | ControlAction::OpenWifiDetails
+                )
+            }),
         );
 
         draw_connectivity_tile(
@@ -585,6 +595,12 @@ pub fn draw(
             "Bluetooth",
             if state.bluetooth_powered { "On" } else { "Off" },
             state.bluetooth_powered,
+            action_pressed.as_ref().is_some_and(|action| {
+                matches!(
+                    action,
+                    ControlAction::ToggleBluetooth | ControlAction::OpenBluetoothDetails
+                )
+            }),
         );
     } else {
         let ethernet = &state.ethernet_devices[0];
@@ -615,6 +631,12 @@ pub fn draw(
                 "Off"
             },
             state.wifi_enabled,
+            action_pressed.as_ref().is_some_and(|action| {
+                matches!(
+                    action,
+                    ControlAction::ToggleWifi | ControlAction::OpenWifiDetails
+                )
+            }),
         );
 
         draw_connectivity_tile(
@@ -628,6 +650,12 @@ pub fn draw(
             "Bluetooth",
             if state.bluetooth_powered { "On" } else { "Off" },
             state.bluetooth_powered,
+            action_pressed.as_ref().is_some_and(|action| {
+                matches!(
+                    action,
+                    ControlAction::ToggleBluetooth | ControlAction::OpenBluetoothDetails
+                )
+            }),
         );
 
         draw_connectivity_tile(
@@ -641,6 +669,7 @@ pub fn draw(
             "Ethernet",
             ethernet_status,
             ethernet.activated && ethernet.carrier_connected,
+            action_pressed == Some(ControlAction::OpenEthernetDetails),
         );
     }
 
@@ -789,13 +818,16 @@ pub fn draw(
 
     for (x, y, tile_width, tile_height, label, action) in tiles {
         let hovered = action_hovered == Some(action.clone());
+        let pressed = action_pressed.as_ref() == Some(&action);
         Button {
             x,
             y,
             width: tile_width,
             height: tile_height,
             radius: 14.0,
-            state: if hovered {
+            state: if pressed {
+                ButtonState::Pressed
+            } else if hovered {
                 ButtonState::Hovered
             } else {
                 ButtonState::Normal
@@ -1584,12 +1616,25 @@ fn draw_connectivity_tile(
     title: &str,
     status: &str,
     active: bool,
+    pressed: bool,
 ) {
     let compact = width < 130.0;
     let arrow_width = if compact { 28.0 } else { 48.0 };
     let arrow_x = x + width - arrow_width;
-    let surface = if active { 0xE52B78B8 } else { 0xB8323944 };
-    let detail_surface = if active { 0xD51B659F } else { 0xA047505D };
+    let surface = if pressed {
+        0xF05A7188
+    } else if active {
+        0xE52B78B8
+    } else {
+        0xB8323944
+    };
+    let detail_surface = if pressed {
+        0xE85A7188
+    } else if active {
+        0xD51B659F
+    } else {
+        0xA047505D
+    };
     let radius = if compact { 13.0 } else { 17.0 };
 
     canvas.rounded_rect_f(x, y, width, height, radius, surface);

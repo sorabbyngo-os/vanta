@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use super::Tween;
+use super::{Easing, Tween};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AnimationId {
@@ -29,6 +29,30 @@ impl AnimationManager {
     /// Starts an animation, replacing any existing animation with the same ID.
     pub fn start(&mut self, id: AnimationId, tween: Tween) {
         self.animations.insert(id, tween);
+    }
+
+    /// Retargets an animation from its current interpolated value.
+    ///
+    /// If an animation with this ID is active, its value at `now` becomes
+    /// the new starting point. Otherwise, `fallback_from` is used.
+    /// Returns the actual starting value to keep the renderer in sync.
+    pub fn retarget(
+        &mut self,
+        id: AnimationId,
+        fallback_from: f32,
+        to: f32,
+        now: Instant,
+        duration: std::time::Duration,
+        easing: Easing,
+    ) -> f32 {
+        let from = self
+            .animations
+            .remove(&id)
+            .map(|animation| animation.value(now))
+            .unwrap_or(fallback_from);
+
+        self.start(id, Tween::new(from, to, now, duration, easing));
+        from
     }
 
     /// Cancels an animation and returns its value at the supplied time.
@@ -124,6 +148,79 @@ mod tests {
 
         assert_eq!(manager.active_count(), 1);
         assert_eq!(manager.value(&id, start), Some(0.4));
+    }
+
+    #[test]
+    fn retarget_starts_from_current_interpolated_value() {
+        let start = Instant::now();
+        let id = AnimationId::NotificationOpacity;
+        let mut manager = AnimationManager::new();
+
+        manager.start(id.clone(), tween(0.0, 1.0, start, 100));
+
+        let retarget_time = start + Duration::from_millis(40);
+        let from = manager.retarget(
+            id.clone(),
+            0.0,
+            0.0,
+            retarget_time,
+            Duration::from_millis(100),
+            Easing::Linear,
+        );
+
+        assert!((from - 0.4).abs() < 1e-6);
+        assert_eq!(manager.value(&id, retarget_time), Some(from));
+        assert_eq!(manager.active_count(), 1);
+    }
+
+    #[test]
+    fn retarget_uses_fallback_when_no_animation_is_active() {
+        let start = Instant::now();
+        let id = AnimationId::NotificationOpacity;
+        let mut manager = AnimationManager::new();
+
+        let from = manager.retarget(
+            id.clone(),
+            0.65,
+            1.0,
+            start,
+            Duration::from_millis(100),
+            Easing::Linear,
+        );
+
+        assert_eq!(from, 0.65);
+        assert_eq!(manager.value(&id, start), Some(0.65));
+        assert_eq!(manager.active_count(), 1);
+    }
+
+    #[test]
+    fn retarget_can_reverse_direction_without_a_value_jump() {
+        let start = Instant::now();
+        let id = AnimationId::NotificationOpacity;
+        let mut manager = AnimationManager::new();
+
+        manager.start(id.clone(), tween(0.0, 1.0, start, 100));
+
+        let reversal_time = start + Duration::from_millis(60);
+        let before = manager.value(&id, reversal_time).unwrap();
+
+        let after = manager.retarget(
+            id.clone(),
+            0.0,
+            0.0,
+            reversal_time,
+            Duration::from_millis(100),
+            Easing::EaseInOutCubic,
+        );
+
+        assert!((before - after).abs() < 1e-6);
+        assert_eq!(manager.value(&id, reversal_time), Some(after));
+
+        let later = manager
+            .value(&id, reversal_time + Duration::from_millis(50))
+            .unwrap();
+
+        assert!(later < after);
     }
 
     #[test]
