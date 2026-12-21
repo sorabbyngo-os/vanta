@@ -135,22 +135,20 @@ pub fn init_winit(
         .handle()
         .insert_source(resize_receiver, move |event, _, state| {
             if let channel::Event::Msg((width, height)) = event {
-                if let Some(size) = resize_window.request_surface_size(smithay::reexports::winit::dpi::Size::Physical(smithay::reexports::winit::dpi::PhysicalSize::new(width, height))) {
+                if let Some(size) = resize_window.request_surface_size(
+                    smithay::reexports::winit::dpi::Size::Physical(
+                        smithay::reexports::winit::dpi::PhysicalSize::new(width, height),
+                    ),
+                ) {
                     let mode = Mode {
                         size: (size.width as i32, size.height as i32).into(),
                         refresh: 60_000,
                     };
 
-                    resize_output.change_current_state(
-                        Some(mode),
-                        None,
-                        None,
-                        None,
-                    );
+                    resize_output.change_current_state(Some(mode), None, None, None);
 
                     {
-                        let mut layer_map =
-                            smithay::desktop::layer_map_for_output(&resize_output);
+                        let mut layer_map = smithay::desktop::layer_map_for_output(&resize_output);
                         layer_map.arrange();
                     }
 

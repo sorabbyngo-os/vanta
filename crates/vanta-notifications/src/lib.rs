@@ -278,15 +278,25 @@ impl NotificationServer {
 }
 
 /// Run the session D-Bus notification service until the process is stopped.
+pub fn configured_bus_name() -> String {
+    std::env::var("VANTA_NOTIFICATIONS_BUS_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| BUS_NAME.to_owned())
+}
+
+/// Run the session D-Bus notification service until the process is stopped.
 pub fn run() -> zbus::Result<()> {
     zbus::block_on(async {
+        let bus_name = configured_bus_name();
+
         let _connection = Builder::session()
-            .name(BUS_NAME)
+            .name(bus_name.as_str())
             .serve_at(OBJECT_PATH, NotificationServer::default())
             .build()
             .await?;
 
-        eprintln!("vanta-notifications: registered {BUS_NAME}");
+        eprintln!("vanta-notifications: registered {bus_name}");
 
         std::future::pending::<()>().await;
 
@@ -410,6 +420,7 @@ impl NotificationClient {
             .map_err(|error| std::io::Error::other(error.to_string()))?;
 
         let worker_connection = connection.clone();
+        let bus_name = configured_bus_name();
         let (ready_sender, ready_receiver) = std::sync::mpsc::sync_channel(1);
 
         let worker = std::thread::Builder::new()
@@ -421,6 +432,7 @@ impl NotificationClient {
                 let result =
                     zbus::block_on(async move {
                         let rule = MatchRule::builder()
+                            .sender(bus_name.as_str())
                             .msg_type(Type::Signal)
                             .interface("org.freedesktop.Notifications")
                             .path("/org/freedesktop/Notifications")

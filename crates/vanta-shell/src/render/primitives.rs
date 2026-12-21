@@ -13,6 +13,24 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Multiplies premultiplied BGRA color and alpha by a uniform opacity.
+    pub fn multiply_opacity(&mut self, opacity: f32) {
+        if !opacity.is_finite() || opacity >= 1.0 {
+            return;
+        }
+
+        if opacity <= 0.0 {
+            self.pixels.fill(0);
+            return;
+        }
+
+        for pixel in self.pixels.chunks_exact_mut(4) {
+            for channel in pixel {
+                *channel = (*channel as f32 * opacity).round() as u8;
+            }
+        }
+    }
+
     pub fn clear(&mut self, color: u32) {
         // Transparent clears are common for layer-shell surfaces. Use the
         // optimized slice fill instead of writing four bytes per pixel.
@@ -581,5 +599,40 @@ impl<'a> Canvas<'a> {
         self.pixels[index + 2] =
             (source_red + (destination_red * inverse + 127) / 255).min(255) as u8;
         self.pixels[index + 3] = (alpha + (destination_alpha * inverse + 127) / 255).min(255) as u8;
+    }
+}
+
+#[cfg(test)]
+mod opacity_tests {
+    use super::Canvas;
+
+    #[test]
+    fn opacity_scales_all_premultiplied_bgra_channels() {
+        let mut pixels = [100, 80, 60, 200];
+        {
+            let mut canvas = Canvas::new(&mut pixels, 1, 1);
+            canvas.multiply_opacity(0.5);
+        }
+        assert_eq!(pixels, [50, 40, 30, 100]);
+    }
+
+    #[test]
+    fn zero_opacity_clears_pixels() {
+        let mut pixels = [100, 80, 60, 200];
+        {
+            let mut canvas = Canvas::new(&mut pixels, 1, 1);
+            canvas.multiply_opacity(0.0);
+        }
+        assert_eq!(pixels, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn full_opacity_preserves_pixels() {
+        let mut pixels = [100, 80, 60, 200];
+        {
+            let mut canvas = Canvas::new(&mut pixels, 1, 1);
+            canvas.multiply_opacity(1.0);
+        }
+        assert_eq!(pixels, [100, 80, 60, 200]);
     }
 }
