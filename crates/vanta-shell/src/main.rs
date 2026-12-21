@@ -266,6 +266,7 @@ fn main() {
         notification_first_configure: true,
         active_notification: None,
         notification_deadline: None,
+        notification_opacity: 0.0,
         quick_settings_layer: None,
         quick_settings_visible: false,
         quick_settings_pool: None,
@@ -274,7 +275,8 @@ fn main() {
         quick_settings_first_configure: true,
         quick_settings_redraw_pending: false,
         quick_settings_click_started: None,
-        source_mute_animations: HashMap::new(),
+        animation_manager: animation::AnimationManager::new(),
+        source_mute_values: HashMap::new(),
         application_grid_layer: None,
         application_grid_pool: None,
         application_grid_background_cache: None,
@@ -379,8 +381,7 @@ fn main() {
             break;
         }
 
-        shell.tick_source_mute_animations();
-        shell.tick_notification_expiry();
+        shell.tick_animations();
         shell.flush_quick_settings_redraw();
         shell.flush_application_grid_redraw();
         shell.flush_dock_redraw();
@@ -521,6 +522,7 @@ struct VantaShell {
     notification_first_configure: bool,
     active_notification: Option<vanta_notifications::NotificationData>,
     notification_deadline: Option<Instant>,
+    notification_opacity: f32,
     quick_settings_layer: Option<LayerSurface>,
     quick_settings_visible: bool,
     quick_settings_pool: Option<SlotPool>,
@@ -529,7 +531,8 @@ struct VantaShell {
     quick_settings_first_configure: bool,
     quick_settings_redraw_pending: bool,
     quick_settings_click_started: Option<Instant>,
-    source_mute_animations: HashMap<String, animation::Tween>,
+    animation_manager: animation::AnimationManager,
+    source_mute_values: HashMap<String, f32>,
 
     application_grid_layer: Option<LayerSurface>,
     application_grid_pool: Option<SlotPool>,
@@ -755,8 +758,20 @@ impl VantaShell {
                     "vanta-shell: notification {} from {}: {}",
                     notification.id, notification.app_name, notification.summary
                 );
+
+                let now = Instant::now();
                 self.active_notification = Some(notification);
-                self.notification_deadline = Some(Instant::now() + Duration::from_secs(5));
+                self.notification_deadline = Some(now + Duration::from_secs(5));
+                self.animation_manager.start(
+                    animation::AnimationId::NotificationOpacity,
+                    animation::Tween::new(
+                        self.notification_opacity,
+                        1.0,
+                        now,
+                        Duration::from_millis(180),
+                        animation::Easing::EaseOutCubic,
+                    ),
+                );
                 self.draw_notification_banner();
             }
             vanta_notifications::NotificationEvent::Closed { id, reason } => {
@@ -767,9 +782,18 @@ impl VantaShell {
                     .as_ref()
                     .is_some_and(|notification| notification.id == id)
                 {
-                    self.active_notification = None;
+                    let now = Instant::now();
                     self.notification_deadline = None;
-                    self.draw_notification_banner();
+                    self.animation_manager.start(
+                        animation::AnimationId::NotificationOpacity,
+                        animation::Tween::new(
+                            self.notification_opacity,
+                            0.0,
+                            now,
+                            Duration::from_millis(180),
+                            animation::Easing::EaseInOutCubic,
+                        ),
+                    );
                 }
             }
             vanta_notifications::NotificationEvent::ActionInvoked { id, action_key } => {
@@ -781,15 +805,66 @@ impl VantaShell {
         }
     }
 
-    fn tick_notification_expiry(&mut self) {
+    fn tick_animations(&mut self) {
+        let now = Instant::now();
+
         let expired = self
             .notification_deadline
-            .is_some_and(|deadline| Instant::now() >= deadline);
+            .is_some_and(|deadline| now >= deadline);
 
         if expired {
             self.notification_deadline = None;
-            self.active_notification = None;
+
+            if self.active_notification.is_some() {
+                self.animation_manager.start(
+                    animation::AnimationId::NotificationOpacity,
+                    animation::Tween::new(
+                        self.notification_opacity,
+                        0.0,
+                        now,
+                        Duration::from_millis(180),
+                        animation::Easing::EaseInOutCubic,
+                    ),
+                );
+            }
+        }
+
+        if self.animation_manager.is_empty() {
+            return;
+        }
+
+        let updates = self.animation_manager.tick(now);
+        let mut redraw_notification = false;
+        let mut redraw_quick_settings = false;
+
+        for update in updates {
+            match update.id {
+                animation::AnimationId::NotificationOpacity => {
+                    self.notification_opacity = update.value;
+                    redraw_notification = true;
+
+                    if update.finished && update.value <= 0.0 {
+                        self.active_notification = None;
+                    }
+                }
+                animation::AnimationId::SourceMute(source_name) => {
+                    redraw_quick_settings = true;
+
+                    if update.finished {
+                        self.source_mute_values.remove(&source_name);
+                    } else {
+                        self.source_mute_values.insert(source_name, update.value);
+                    }
+                }
+            }
+        }
+
+        if redraw_notification {
             self.draw_notification_banner();
+        }
+
+        if redraw_quick_settings {
+            self.request_quick_settings_redraw();
         }
     }
 
@@ -833,6 +908,7 @@ impl VantaShell {
                     notification,
                     &self.theme,
                 );
+                frame.multiply_opacity(self.notification_opacity);
             }
         }
 
@@ -1374,11 +1450,11 @@ impl VantaShell {
 
     fn start_source_mute_animation(&mut self, source_name: &str, muted: bool) {
         let now = Instant::now();
+        let id = animation::AnimationId::SourceMute(source_name.to_owned());
 
         let from = self
-            .source_mute_animations
-            .get(source_name)
-            .map(|animation| animation.value(now))
+            .animation_manager
+            .value(&id, now)
             .or_else(|| {
                 self.control_state
                     .inputs
@@ -1388,8 +1464,10 @@ impl VantaShell {
             })
             .unwrap_or(if muted { 1.0 } else { 0.0 });
 
-        self.source_mute_animations.insert(
-            source_name.to_owned(),
+        self.source_mute_values.insert(source_name.to_owned(), from);
+
+        self.animation_manager.start(
+            id,
             animation::Tween::new(
                 from,
                 if muted { 0.0 } else { 1.0 },
@@ -1398,24 +1476,6 @@ impl VantaShell {
                 animation::Easing::EaseOutCubic,
             ),
         );
-    }
-
-    fn tick_source_mute_animations(&mut self) {
-        if self.source_mute_animations.is_empty() {
-            return;
-        }
-
-        let now = Instant::now();
-        let mut redraw = false;
-
-        self.source_mute_animations.retain(|_, animation| {
-            redraw = true;
-            !animation.is_finished(now)
-        });
-
-        if redraw {
-            self.request_quick_settings_redraw();
-        }
     }
 
     fn request_quick_settings_redraw(&mut self) {
@@ -1486,11 +1546,7 @@ impl VantaShell {
                 &self.theme,
                 self.quick_settings_expanded,
                 self.quick_settings_action_hovered.clone(),
-                &self
-                    .source_mute_animations
-                    .iter()
-                    .map(|(name, animation)| (name.clone(), animation.value(Instant::now())))
-                    .collect(),
+                &self.source_mute_values,
             );
         }
 

@@ -27,6 +27,10 @@ impl Tween {
         }
     }
 
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
     pub fn value(&self, now: Instant) -> f32 {
         let progress = if self.duration.is_zero() {
             1.0
