@@ -55,6 +55,7 @@ pub enum ValidationError {
     InvalidApplicationId,
     IntentTextEmpty,
     IntentTextTooLong,
+    InvalidDisplayMode,
 }
 
 impl Request {
@@ -80,6 +81,12 @@ impl Request {
                 || application_id.contains('\0')
             {
                 return Err(ValidationError::InvalidApplicationId);
+            }
+        }
+
+        if let Action::SetDisplayMode { width, height } = &self.action {
+            if !(320..=16384).contains(width) || !(200..=16384).contains(height) {
+                return Err(ValidationError::InvalidDisplayMode);
             }
         }
 
@@ -150,6 +157,11 @@ pub enum Action {
     ListWorkspaces,
     /// Retrieve connected physical displays and their active modes.
     ListDisplays,
+    /// Request a new surface size from the nested Winit backend.
+    SetDisplayMode {
+        width: u32,
+        height: u32,
+    },
     GetOverviewData,
     CreateWorkspace,
     SwitchWorkspace {

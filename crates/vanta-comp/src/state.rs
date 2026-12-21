@@ -377,6 +377,7 @@ pub struct Vanta {
     window_ids: WindowIdAllocator,
     pub loop_signal: LoopSignal,
     pub(crate) native_redraw_sender: Option<channel::Sender<()>>,
+    pub(crate) display_resize_sender: Option<channel::Sender<(u32, u32)>>,
     pub(crate) native_renderer_registry: Option<crate::native::NativeRendererRegistry>,
 
     // Smithay State
@@ -489,6 +490,7 @@ impl Vanta {
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
         let native_redraw_sender = None;
+        let display_resize_sender = None;
         let native_renderer_registry = None;
 
         Self {
@@ -536,6 +538,7 @@ impl Vanta {
             window_ids,
             loop_signal,
             native_redraw_sender,
+            display_resize_sender,
             native_renderer_registry,
             socket_name,
 
@@ -1646,6 +1649,33 @@ impl Vanta {
                     RequestStatus::Completed,
                     ActionResult::ApplicationInstances { instances },
                 )
+            }
+
+            Action::SetDisplayMode { width, height } => {
+                let Some(sender) = self.display_resize_sender.as_ref() else {
+                    return response(
+                        RequestStatus::Rejected,
+                        ActionResult::Err {
+                            message: "Display resizing is unavailable on the active backend".into(),
+                        },
+                    );
+                };
+
+                if sender.send((width, height)).is_err() {
+                    return response(
+                        RequestStatus::Failed,
+                        ActionResult::Err {
+                            message: "The Winit resize handler is unavailable".into(),
+                        },
+                    );
+                }
+
+                vanta_ipc::Response {
+                    protocol_version: vanta_ipc::PROTOCOL_VERSION,
+                    request_id,
+                    status: RequestStatus::Accepted,
+                    result: None,
+                }
             }
 
             Action::ListDisplays => {

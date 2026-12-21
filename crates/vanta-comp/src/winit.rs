@@ -124,6 +124,42 @@ pub fn init_winit(
     state.output = Some(output.clone());
     state.relayout_windows();
 
+    let (resize_sender, resize_receiver) = channel::channel::<(u32, u32)>();
+    state.display_resize_sender = Some(resize_sender);
+
+    let resize_window = Arc::clone(&window_handle);
+    let resize_redraw_window = Arc::clone(&window_handle);
+    let resize_output = output.clone();
+
+    event_loop
+        .handle()
+        .insert_source(resize_receiver, move |event, _, state| {
+            if let channel::Event::Msg((width, height)) = event {
+                if let Some(size) = resize_window.request_surface_size(smithay::reexports::winit::dpi::Size::Physical(smithay::reexports::winit::dpi::PhysicalSize::new(width, height))) {
+                    let mode = Mode {
+                        size: (size.width as i32, size.height as i32).into(),
+                        refresh: 60_000,
+                    };
+
+                    resize_output.change_current_state(
+                        Some(mode),
+                        None,
+                        None,
+                        None,
+                    );
+
+                    {
+                        let mut layer_map =
+                            smithay::desktop::layer_map_for_output(&resize_output);
+                        layer_map.arrange();
+                    }
+
+                    state.relayout_windows();
+                    resize_redraw_window.request_redraw();
+                }
+            }
+        })?;
+
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let wallpaper_buffer = load_wallpaper()?;
     let mut first_frame_logged = false;

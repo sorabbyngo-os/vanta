@@ -136,7 +136,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // Start session processes after the Wayland backend is ready.
+    // Nested development must not compete with GNOME for the standard
+    // freedesktop notification service name.
     unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+
+    let notification_bus_name = std::env::var("VANTA_NOTIFICATIONS_BUS_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| {
+            match backend {
+                backend::BackendKind::Winit => "org.sorabbyngo.Vanta.Notifications",
+                backend::BackendKind::Native => "org.freedesktop.Notifications",
+            }
+            .to_owned()
+        });
+
+    unsafe {
+        std::env::set_var("VANTA_NOTIFICATIONS_BUS_NAME", &notification_bus_name);
+    }
+
+    eprintln!("vanta-comp: notification bus name: {notification_bus_name}");
 
     let mut children = ChildProcesses {
         controls: Some(spawn_controls_service()?),
