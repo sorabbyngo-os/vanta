@@ -1,4 +1,6 @@
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::Duration,
@@ -61,6 +63,11 @@ fn layout_mode_id(mode: LayoutMode) -> &'static str {
     }
 }
 
+enum DisplayCommand {
+    Layout(LayoutMode),
+    WindowSize(u32, u32),
+}
+
 fn parse_layout_mode(id: &str) -> Option<LayoutMode> {
     match id {
         "adaptive" => Some(LayoutMode::Adaptive),
@@ -72,7 +79,7 @@ fn parse_layout_mode(id: &str) -> Option<LayoutMode> {
     }
 }
 
-pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>) {
+pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>, Rc<Cell<bool>>) {
     let page = GtkBox::new(Orientation::Vertical, 18);
     page.set_hexpand(true);
     page.set_vexpand(true);
@@ -90,26 +97,60 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>) 
     ));
     page.append(&heading);
 
+    let (command_sender, command_receiver) = mpsc::channel::<DisplayCommand>();
+
     let display_group = setting_group(
         "DISPLAY",
-        &[
-            ("Orientation", "Unavailable"),
-            ("Resolution", "Waiting for compositor"),
-            ("Refresh Rate", "Waiting for compositor"),
-            ("Scale", "Unavailable"),
-        ],
+        &[("Window Size", "Waiting for compositor")],
     );
-    page.append(&display_group);
+    let size_row = display_group
+        .last_child()
+        .and_then(|widget| widget.downcast::<GtkBox>().ok())
+        .expect("window size row");
+    let old_value = size_row.last_child().expect("window size value");
+    size_row.remove(&old_value);
 
-    let appearance_group = setting_group("APPEARANCE", &[("Night Light", "Not available yet")]);
-    page.append(&appearance_group);
+    let size_selector = ComboBoxText::new();
+    for (id, label) in [
+        ("1280x720", "1280 × 720"),
+        ("1280x800", "1280 × 800"),
+        ("1600x900", "1600 × 900"),
+        ("1920x1080", "1920 × 1080"),
+    ] {
+        size_selector.append(Some(id), label);
+    }
+    size_selector.set_tooltip_text(Some(
+        "Resize the Vanta window. This does not change your monitor's resolution.",
+    ));
+    size_selector.set_valign(gtk4::Align::Center);
+
+    let changing_size = Rc::new(Cell::new(false));
+    let size_sender = command_sender.clone();
+    let size_change_guard = changing_size.clone();
+    size_selector.connect_changed(move |selector| {
+        if size_change_guard.get() {
+            return;
+        }
+        if let Some(id) = selector.active_id() {
+            if let Some((width, height)) = id.split_once('x') {
+                if let (Ok(width), Ok(height)) =
+                    (width.parse::<u32>(), height.parse::<u32>())
+                {
+                    let _ = size_sender.send(DisplayCommand::WindowSize(width, height));
+                }
+            }
+        }
+    });
+
+    size_row.append(&size_selector);
+    page.append(&display_group);
 
     let workspace_group = GtkBox::new(Orientation::Vertical, 0);
     workspace_group.set_hexpand(true);
     workspace_group.add_css_class("display-settings-group");
     workspace_group.append(&setting_label("WINDOW MANAGEMENT", "display-group-title"));
 
-    let (layout_sender, layout_receiver) = mpsc::channel::<LayoutMode>();
+    
     let layout_row = GtkBox::new(Orientation::Horizontal, 12);
     layout_row.set_hexpand(true);
     layout_row.set_valign(gtk4::Align::Center);
@@ -130,7 +171,7 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>) 
     layout_selector.connect_changed(move |selector| {
         if let Some(id) = selector.active_id() {
             if let Some(mode) = parse_layout_mode(id.as_str()) {
-                let _ = layout_sender.send(mode);
+                let _ = command_sender.send(DisplayCommand::Layout(mode));
             }
         }
     });
@@ -140,12 +181,6 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>) 
     layout_row.add_css_class("display-row-separated");
     workspace_group.append(&layout_row);
 
-    for (name, value) in [
-        ("Workspace behavior", "Not available yet"),
-        ("Floating windows", "Not available yet"),
-    ] {
-        workspace_group.append(&setting_row(name, value));
-    }
     page.append(&workspace_group);
 
     let status = setting_label("Waiting for the Vanta compositor…", "display-live-info");
@@ -162,8 +197,8 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>) 
             loop {
                 let mut layout_error = String::new();
 
-                match layout_receiver.recv_timeout(Duration::from_secs(5)) {
-                    Ok(mode) => {
+                match command_receiver.recv_timeout(Duration::from_secs(1)) {
+                    Ok(DisplayCommand::Layout(mode)) => {
                         match crate::ipc::perform_request(
                             request_id,
                             Action::SetLayoutMode { mode },
@@ -184,6 +219,30 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>) 
                             Err(error) => {
                                 layout_error =
                                     format!("Could not change the window layout: {error}");
+                            }
+                        }
+                        request_id = request_id.wrapping_add(1);
+                    }
+                    Ok(DisplayCommand::WindowSize(width, height)) => {
+                        match crate::ipc::perform_request(
+                            request_id,
+                            Action::SetDisplayMode { width, height },
+                        ) {
+                            Ok(response) if response.status == RequestStatus::Accepted => {
+                                layout_error = format!(
+                                    "Requesting window size {} × {}…",
+                                    width, height
+                                );
+                            }
+                            Ok(response) => {
+                                layout_error = format!(
+                                    "The compositor did not accept the window size: {:?}",
+                                    response.status
+                                );
+                            }
+                            Err(error) => {
+                                layout_error =
+                                    format!("Could not resize the Vanta window: {error}");
                             }
                         }
                         request_id = request_id.wrapping_add(1);
@@ -229,6 +288,19 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>) 
                         }
                     };
 
+                    if let Some(first_display) = display_text.split(';').next() {
+                        let fields: Vec<&str> = first_display.split('|').collect();
+                        if fields.len() == 4 && layout_error.starts_with("Requesting window size ") {
+                            let applied = format!("{} × {}", fields[1], fields[2]);
+                            let requested = layout_error
+                                .trim_start_matches("Requesting window size ")
+                                .trim_end_matches('…');
+                            if applied == requested {
+                                layout_error.clear();
+                            }
+                        }
+                    }
+
                     let mode_response =
                         crate::ipc::perform_request(request_id, Action::GetLayoutMode)?;
                     request_id = request_id.wrapping_add(1);
@@ -260,7 +332,7 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>) 
         })
         .expect("failed to start Vanta display monitor");
 
-    (page, receiver)
+    (page, receiver, changing_size)
 }
 
 fn set_row_value(group: &GtkBox, row_index: usize, text: &str) {
@@ -279,14 +351,14 @@ fn set_row_value(group: &GtkBox, row_index: usize, text: &str) {
     }
 }
 
-pub(crate) fn update_display_page(page: &GtkBox, result: &str) {
+pub(crate) fn update_display_page(page: &GtkBox, result: &str, changing_size: &Rc<Cell<bool>>) {
     let mut parts = result.splitn(3, "##");
     let display_result = parts.next().unwrap_or(result);
     let mode_id = parts.next().unwrap_or("");
     let layout_error = parts.next().unwrap_or("");
 
     let mut page_child = page.first_child();
-    for _ in 0..3 {
+    for _ in 0..2 {
         page_child = page_child.and_then(|widget| widget.next_sibling());
     }
 
@@ -306,14 +378,21 @@ pub(crate) fn update_display_page(page: &GtkBox, result: &str) {
     child = child.and_then(|widget| widget.next_sibling());
 
     if let Some(group) = child.and_then(|widget| widget.downcast::<GtkBox>().ok()) {
-        if display_result == "NONE" {
-            set_row_value(&group, 2, "No active display");
-            set_row_value(&group, 3, "—");
-        } else if let Some(first_display) = display_result.split(';').next() {
-            let fields: Vec<&str> = first_display.split('|').collect();
-            if fields.len() == 4 {
-                set_row_value(&group, 2, &format!("{} × {}", fields[1], fields[2]));
-                set_row_value(&group, 3, &format!("{} Hz", fields[3]));
+        if let Some(row) = group.last_child() {
+            if let Some(selector) = row.last_child() {
+                if let Ok(selector) = selector.downcast::<ComboBoxText>() {
+                    if let Some(first_display) = display_result.split(';').next() {
+                        let fields: Vec<&str> = first_display.split('|').collect();
+                        if fields.len() == 4 {
+                            let id = format!("{}x{}", fields[1], fields[2]);
+                            if selector.active_id().as_deref() != Some(id.as_str()) {
+                                changing_size.set(true);
+                                selector.set_active_id(Some(&id));
+                                changing_size.set(false);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
