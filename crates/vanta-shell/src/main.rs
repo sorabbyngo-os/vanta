@@ -269,6 +269,7 @@ fn main() {
         notification_opacity: 0.0,
         quick_settings_layer: None,
         quick_settings_visible: false,
+        quick_settings_entrance: 1.0,
         quick_settings_pool: None,
         quick_settings_width: QUICK_SETTINGS_WIDTH,
         quick_settings_height: QUICK_SETTINGS_HEIGHT,
@@ -527,6 +528,7 @@ struct VantaShell {
     notification_opacity: f32,
     quick_settings_layer: Option<LayerSurface>,
     quick_settings_visible: bool,
+    quick_settings_entrance: f32,
     quick_settings_pool: Option<SlotPool>,
     quick_settings_width: u32,
     quick_settings_height: u32,
@@ -847,6 +849,10 @@ impl VantaShell {
                     if update.finished && update.value <= 0.0 {
                         self.active_notification = None;
                     }
+                }
+                animation::AnimationId::QuickSettingsEntrance => {
+                    self.quick_settings_entrance = update.value;
+                    redraw_quick_settings = true;
                 }
                 animation::AnimationId::SourceMute(source_name) => {
                     redraw_quick_settings = true;
@@ -1400,6 +1406,16 @@ impl VantaShell {
             return;
         }
 
+        let now = Instant::now();
+        self.quick_settings_entrance = self.animation_manager.retarget(
+            animation::AnimationId::QuickSettingsEntrance,
+            0.0,
+            1.0,
+            now,
+            Duration::from_millis(560),
+            animation::Easing::EaseOutCubic,
+        );
+
         if let Err(error) = self.control_worker.set_visible(true) {
             eprintln!("vanta-shell: cannot refresh Controls: {error}");
         }
@@ -1436,6 +1452,12 @@ impl VantaShell {
         if !self.quick_settings_visible {
             return;
         }
+
+        self.animation_manager.cancel(
+            &animation::AnimationId::QuickSettingsEntrance,
+            Instant::now(),
+        );
+        self.quick_settings_entrance = 1.0;
 
         if let Err(error) = self.control_worker.set_visible(false) {
             eprintln!("vanta-shell: cannot pause Controls polling: {error}");
@@ -1545,6 +1567,7 @@ impl VantaShell {
                 self.quick_settings_action_hovered.clone(),
                 self.quick_settings_action_pressed.clone(),
                 &self.source_mute_values,
+                self.quick_settings_entrance,
             );
         }
 

@@ -166,6 +166,7 @@ pub fn draw(
     action_hovered: Option<ControlAction>,
     action_pressed: Option<ControlAction>,
     source_mute_positions: &std::collections::HashMap<String, f32>,
+    entrance_progress: f32,
 ) {
     if width < 100 || height < 100 {
         return;
@@ -546,6 +547,7 @@ pub fn draw(
             }
         }
 
+        canvas.multiply_opacity(entrance_progress);
         return;
     }
 
@@ -876,6 +878,7 @@ pub fn draw(
             source_mute_positions,
         );
     }
+    canvas.multiply_opacity(entrance_progress);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

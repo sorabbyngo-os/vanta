@@ -1159,7 +1159,8 @@ fn build_ui(application: &Application) {
 
     let overview_receiver = crate::overview::start_overview_monitor();
     let mut overview_labels: Vec<Label> = Vec::new();
-    let (display_page_widget, display_receiver, display_size_guard) = display_page::make_display_page();
+    let (display_page_widget, display_receiver, display_size_guard) =
+        display_page::make_display_page();
 
     let pages: [(&str, &str, &str, &[(&str, &str)]); 8] = [
         (
@@ -1371,7 +1372,11 @@ fn build_ui(application: &Application) {
     gtk4::glib::timeout_add_local(Duration::from_millis(250), move || {
         while let Ok(message) = display_receiver.try_recv() {
             match message {
-                Ok(text) => display_page::update_display_page(&display_page_widget, &text, &display_size_guard),
+                Ok(text) => display_page::update_display_page(
+                    &display_page_widget,
+                    &text,
+                    &display_size_guard,
+                ),
                 Err(error) => display_page::update_display_page(
                     &display_page_widget,
                     &format!("Unable to read display information: {error}"),

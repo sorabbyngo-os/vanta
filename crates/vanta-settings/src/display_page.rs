@@ -99,10 +99,7 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>, 
 
     let (command_sender, command_receiver) = mpsc::channel::<DisplayCommand>();
 
-    let display_group = setting_group(
-        "DISPLAY",
-        &[("Window Size", "Waiting for compositor")],
-    );
+    let display_group = setting_group("DISPLAY", &[("Window Size", "Waiting for compositor")]);
     let size_row = display_group
         .last_child()
         .and_then(|widget| widget.downcast::<GtkBox>().ok())
@@ -133,9 +130,7 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>, 
         }
         if let Some(id) = selector.active_id() {
             if let Some((width, height)) = id.split_once('x') {
-                if let (Ok(width), Ok(height)) =
-                    (width.parse::<u32>(), height.parse::<u32>())
-                {
+                if let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>()) {
                     let _ = size_sender.send(DisplayCommand::WindowSize(width, height));
                 }
             }
@@ -150,7 +145,6 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>, 
     workspace_group.add_css_class("display-settings-group");
     workspace_group.append(&setting_label("WINDOW MANAGEMENT", "display-group-title"));
 
-    
     let layout_row = GtkBox::new(Orientation::Horizontal, 12);
     layout_row.set_hexpand(true);
     layout_row.set_valign(gtk4::Align::Center);
@@ -229,10 +223,8 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>, 
                             Action::SetDisplayMode { width, height },
                         ) {
                             Ok(response) if response.status == RequestStatus::Accepted => {
-                                layout_error = format!(
-                                    "Requesting window size {} × {}…",
-                                    width, height
-                                );
+                                layout_error =
+                                    format!("Requesting window size {} × {}…", width, height);
                             }
                             Ok(response) => {
                                 layout_error = format!(
@@ -290,7 +282,8 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>, 
 
                     if let Some(first_display) = display_text.split(';').next() {
                         let fields: Vec<&str> = first_display.split('|').collect();
-                        if fields.len() == 4 && layout_error.starts_with("Requesting window size ") {
+                        if fields.len() == 4 && layout_error.starts_with("Requesting window size ")
+                        {
                             let applied = format!("{} × {}", fields[1], fields[2]);
                             let requested = layout_error
                                 .trim_start_matches("Requesting window size ")
