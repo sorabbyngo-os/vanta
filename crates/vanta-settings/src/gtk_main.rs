@@ -4,6 +4,8 @@ mod network_page;
 mod overview;
 mod power_page;
 mod sound_page;
+mod system_page;
+mod workspace_page;
 
 use std::time::Duration;
 
@@ -63,7 +65,7 @@ window {
 
 .main-area {
     background: rgba(12, 22, 40, 0.28);
-    padding: 22px;
+    padding: 12px 16px;
 }
 
 .page-title {
@@ -149,6 +151,45 @@ window {
 .accent-swatch.purple { background: #9141ac; }
 .accent-swatch.slate { background: #6e7b8b; }
 
+
+/* Vanta System — compact About page */
+.system-about-panel {
+    background: rgba(48, 49, 56, 0.88);
+    border: 1px solid rgba(190, 200, 218, 0.12);
+    border-radius: 16px;
+    padding: 10px;
+}
+.system-about-row {
+    min-height: 40px;
+    padding: 4px 8px;
+    border-bottom: 1px solid rgba(205, 215, 231, 0.09);
+}
+.system-info-name {
+    color: rgba(190, 205, 226, 0.66);
+    font-size: 11px;
+    font-weight: 600;
+}
+.system-info-value {
+    color: #f1f4fa;
+    font-size: 13px;
+    font-weight: 500;
+}
+.system-column-title {
+    color: #f1f4fa;
+    font-size: 14px;
+    font-weight: 700;
+}
+.system-dialog-title {
+    color: #f4f6fb;
+    font-size: 20px;
+    font-weight: 700;
+}
+.system-details-button {
+    min-height: 34px;
+    margin: 4px 4px 2px 4px;
+    border-radius: 9px;
+    font-weight: 600;
+}
 
 /* Vanta Sound — dedicated audio control surface */
 .sound-page {
@@ -397,7 +438,7 @@ window {
 
 /* Vanta Display — monitor workspace and configuration surface */
 .display-page {
-    padding: 8px 6px 28px 6px;
+    padding: 4px 6px 8px 6px;
 }
 
 .display-title {
@@ -517,7 +558,8 @@ window {
 }
 
 .display-setting-row {
-    padding: 10px 0;
+    min-height: 40px;
+    padding: 4px 0;
     border-bottom: 1px solid rgba(177, 207, 248, 0.10);
 }
 
@@ -536,6 +578,65 @@ window {
     color: rgba(195, 215, 243, 0.54);
     font-size: 11px;
     margin-top: 5px;
+}
+
+
+/* Vanta — balanced, readable page sizing */
+.system-about-panel {
+    padding: 22px;
+    border-radius: 18px;
+}
+.system-about-row {
+    min-height: 58px;
+    padding: 9px 12px;
+}
+.system-info-name {
+    font-size: 13px;
+}
+.system-info-value {
+    font-size: 16px;
+}
+.system-column-title {
+    font-size: 17px;
+}
+.system-details-button {
+    min-height: 42px;
+    margin-top: 10px;
+}
+
+.display-page {
+    padding: 6px 12px 10px;
+}
+.display-title {
+    font-size: 34px;
+}
+.display-subtitle {
+    font-size: 15px;
+}
+.display-settings-group {
+    padding: 16px 22px;
+    border-radius: 16px;
+}
+.display-group-title {
+    font-size: 12px;
+    padding: 12px 3px 8px;
+}
+.display-setting-row {
+    min-height: 62px;
+    padding: 10px 4px;
+}
+.display-setting-name {
+    font-size: 15px;
+}
+.display-setting-value {
+    font-size: 14px;
+}
+.display-live-info,
+.display-live-details {
+    font-size: 13px;
+}
+.display-footnote {
+    font-size: 12px;
 }
 
 "#;
@@ -1161,8 +1262,10 @@ fn build_ui(application: &Application) {
     let mut overview_labels: Vec<Label> = Vec::new();
     let (display_page_widget, display_receiver, display_size_guard) =
         display_page::make_display_page();
+    let workspace_page = workspace_page::make_workspace_page();
+    let system_page = system_page::make_system_page();
 
-    let pages: [(&str, &str, &str, &[(&str, &str)]); 8] = [
+    let pages: [(&str, &str, &str, &[(&str, &str)]); 10] = [
         (
             "overview",
             "Overview",
@@ -1213,8 +1316,13 @@ fn build_ui(application: &Application) {
                     "Window layout",
                     "Compositor layout settings will be connected through Vanta IPC.",
                 ),
-                ("Workspaces", "Workspace behaviour and desktop preferences."),
             ],
+        ),
+        (
+            "workspaces",
+            "Workspaces",
+            "Manage your virtual workspaces.",
+            &[],
         ),
         (
             "network",
@@ -1267,6 +1375,12 @@ fn build_ui(application: &Application) {
                 ("Hardware", "Connected hardware and device information."),
             ],
         ),
+        (
+            "system",
+            "System",
+            "Hardware specifications and software information.",
+            &[],
+        ),
     ];
 
     let mut navigation_buttons: Vec<Button> = Vec::new();
@@ -1281,6 +1395,10 @@ fn build_ui(application: &Application) {
             make_appearance_page(provider.clone())
         } else if id == "display" {
             display_page_widget.clone()
+        } else if id == "system" {
+            system_page.widget.clone()
+        } else if id == "workspaces" {
+            workspace_page.widget.clone()
         } else if id == "sound" {
             let (page, commands) = sound_page::make_sound_page();
             sound_page_commands = Some(commands);
@@ -1293,7 +1411,12 @@ fn build_ui(application: &Application) {
             make_page(title, description, cards)
         };
 
-        stack.add_named(&page, Some(id));
+        let page_scroll = ScrolledWindow::new();
+        page_scroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
+        page_scroll.set_hexpand(true);
+        page_scroll.set_vexpand(true);
+        page_scroll.set_child(Some(&page));
+        stack.add_named(&page_scroll, Some(id));
 
         let button = Button::with_label(title);
         button.set_halign(gtk4::Align::Fill);
@@ -1347,29 +1470,18 @@ fn build_ui(application: &Application) {
     main_area.set_vexpand(true);
     main_area.add_css_class("main-area");
 
-    let scroll = ScrolledWindow::new();
-    scroll.set_hexpand(true);
-    scroll.set_vexpand(true);
-    scroll.set_halign(gtk4::Align::Fill);
-    scroll.set_valign(gtk4::Align::Fill);
-    scroll.set_child(Some(&stack));
-
-    let content_container = GtkBox::new(Orientation::Horizontal, 0);
-    content_container.set_halign(gtk4::Align::Fill);
-    content_container.set_hexpand(true);
-    content_container.set_vexpand(true);
-    content_container.append(&scroll);
-
-    scroll.set_max_content_width(-1);
-    scroll.set_propagate_natural_width(false);
-
-    main_area.append(&content_container);
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+    main_area.append(&stack);
 
     root.append(&sidebar);
     root.append(&main_area);
     window.set_child(Some(&root));
 
     gtk4::glib::timeout_add_local(Duration::from_millis(250), move || {
+        workspace_page.poll();
+        system_page.poll();
+
         while let Ok(message) = display_receiver.try_recv() {
             match message {
                 Ok(text) => display_page::update_display_page(

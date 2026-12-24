@@ -18,3 +18,7 @@ vanta-controls = { path = "../vanta-controls" }
 [[bin]]
 name = "vanta-settings-gtk"
 path = "src/gtk_main.rs"
+
+[[bin]]
+name = "vanta-memory-inventory"
+path = "src/bin/vanta-memory-inventory.rs"
