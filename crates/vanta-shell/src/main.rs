@@ -1504,7 +1504,7 @@ impl VantaShell {
     }
 
     fn flush_quick_settings_redraw(&mut self) {
-        if !self.quick_settings_redraw_pending {
+        if self.quick_settings_first_configure || !self.quick_settings_redraw_pending {
             return;
         }
 
@@ -1521,6 +1521,10 @@ impl VantaShell {
     }
 
     fn draw_quick_settings(&mut self) {
+        if self.quick_settings_first_configure {
+            return;
+        }
+
         let Some(layer) = self.quick_settings_layer.as_ref() else {
             return;
         };
@@ -2410,16 +2414,18 @@ impl PointerHandler for VantaShell {
 
             let (x, y) = event.position;
 
-            if matches!(
-                &event.kind,
-                PointerEventKind::Press {
-                    button: BTN_LEFT,
-                    ..
-                } | PointerEventKind::Release {
-                    button: BTN_LEFT,
-                    ..
-                }
-            ) {
+            if std::env::var_os("VANTA_TRACE_CLICKS").is_some()
+                && matches!(
+                    &event.kind,
+                    PointerEventKind::Press {
+                        button: BTN_LEFT,
+                        ..
+                    } | PointerEventKind::Release {
+                        button: BTN_LEFT,
+                        ..
+                    }
+                )
+            {
                 eprintln!(
                     "VANTA_CLICK_TRACE: kind={:?} pos=({x:.1},{y:.1}) panel={} dock={} quick={} grid={} grid_open={} release_matches_press={}",
                     event.kind,
@@ -2488,61 +2494,43 @@ impl PointerHandler for VantaShell {
                 match &event.kind {
                     PointerEventKind::Press {
                         button: BTN_LEFT, ..
-                    } => {
-                        match render::quick_settings::hit_test(
-                            self.quick_settings_width,
-                            self.quick_settings_height,
-                            x,
-                            y,
-                            self.workspace_count,
-                            self.quick_settings_expanded,
-                            &self.control_state,
-                            self.power_snapshot.as_ref(),
-                            self.power_confirmation,
-                        ) {
-                            Some(
-                                render::quick_settings::ControlAction::SetVolumePercent(_)
-                                | render::quick_settings::ControlAction::SetSystemVolumePercent(_),
-                            ) => {
-                                self.volume_slider_dragging = true;
-                                self.last_volume_slider_percent = None;
-                                self.update_volume_slider(x);
-                            }
-                            Some(
-                                render::quick_settings::ControlAction::SetOutputVolumePercent(_),
-                            ) => {
-                                self.output_volume_slider_dragging = true;
-                                self.last_output_volume_slider_percent = None;
-                                self.update_output_volume_slider(x);
-                            }
-                            Some(render::quick_settings::ControlAction::SetSinkVolumePercent {
-                                sink_name,
-                                ..
-                            }) => {
-                                self.sink_volume_slider_dragging = Some(sink_name);
-                                self.last_sink_volume_slider_percent = None;
-                                self.update_sink_volume_slider(x);
-                            }
-                            Some(
-                                render::quick_settings::ControlAction::SetSourceVolumePercent {
-                                    source_name,
-                                    ..
-                                },
-                            ) => {
-                                self.source_volume_slider_dragging = Some(source_name);
-                                self.last_source_volume_slider_percent = None;
-                                self.update_source_volume_slider(x);
-                            }
-                            Some(render::quick_settings::ControlAction::SetBrightnessPercent(
-                                _,
-                            )) => {
-                                self.brightness_slider_dragging = true;
-                                self.last_brightness_slider_percent = None;
-                                self.update_brightness_slider(x);
-                            }
-                            _ => {}
+                    } => match self.quick_settings_action_pressed.clone() {
+                        Some(
+                            render::quick_settings::ControlAction::SetVolumePercent(_)
+                            | render::quick_settings::ControlAction::SetSystemVolumePercent(_),
+                        ) => {
+                            self.volume_slider_dragging = true;
+                            self.last_volume_slider_percent = None;
+                            self.update_volume_slider(x);
                         }
-                    }
+                        Some(render::quick_settings::ControlAction::SetOutputVolumePercent(_)) => {
+                            self.output_volume_slider_dragging = true;
+                            self.last_output_volume_slider_percent = None;
+                            self.update_output_volume_slider(x);
+                        }
+                        Some(render::quick_settings::ControlAction::SetSinkVolumePercent {
+                            sink_name,
+                            ..
+                        }) => {
+                            self.sink_volume_slider_dragging = Some(sink_name);
+                            self.last_sink_volume_slider_percent = None;
+                            self.update_sink_volume_slider(x);
+                        }
+                        Some(render::quick_settings::ControlAction::SetSourceVolumePercent {
+                            source_name,
+                            ..
+                        }) => {
+                            self.source_volume_slider_dragging = Some(source_name);
+                            self.last_source_volume_slider_percent = None;
+                            self.update_source_volume_slider(x);
+                        }
+                        Some(render::quick_settings::ControlAction::SetBrightnessPercent(_)) => {
+                            self.brightness_slider_dragging = true;
+                            self.last_brightness_slider_percent = None;
+                            self.update_brightness_slider(x);
+                        }
+                        _ => {}
+                    },
                     PointerEventKind::Motion { .. } if self.volume_slider_dragging => {
                         self.update_volume_slider(x);
                     }
@@ -3016,10 +3004,9 @@ impl LayerShellHandler for VantaShell {
         {
             let requested_size = (self.quick_settings_width, self.quick_settings_height);
 
-            // A newly mapped layer can receive a transient configure based on
-            // Smithay's pre-commit default state (for example, 640x400).
-            // Do not render that intermediate size. Wait for the configure
-            // matching the dimensions requested when the layer was created.
+            // Layer-shell configure dimensions are compositor suggestions.
+            // Accept non-zero dimensions immediately; retain requested values
+            // for axes where the compositor suggests zero.
             let configured_size = (
                 NonZeroU32::new(suggested_width)
                     .map(NonZeroU32::get)
@@ -3028,14 +3015,6 @@ impl LayerShellHandler for VantaShell {
                     .map(NonZeroU32::get)
                     .unwrap_or(requested_size.1),
             );
-
-            if self.quick_settings_first_configure && configured_size != requested_size {
-                eprintln!(
-                    "VANTA_QS: deferring transient configure {}x{}; waiting for {}x{}",
-                    configured_size.0, configured_size.1, requested_size.0, requested_size.1
-                );
-                return;
-            }
 
             let old_size = (self.quick_settings_width, self.quick_settings_height);
             self.quick_settings_width = configured_size.0;
