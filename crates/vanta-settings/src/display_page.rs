@@ -79,7 +79,7 @@ fn parse_layout_mode(id: &str) -> Option<LayoutMode> {
     }
 }
 
-pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>, Rc<Cell<bool>>) {
+pub(crate) fn make_display_page(workspace_controls: &GtkBox) -> (GtkBox, Receiver<Result<String, String>>, Rc<Cell<bool>>) {
     let page = GtkBox::new(Orientation::Vertical, 10);
     page.set_hexpand(true);
     page.set_vexpand(true);
@@ -176,6 +176,7 @@ pub(crate) fn make_display_page() -> (GtkBox, Receiver<Result<String, String>>, 
     workspace_group.append(&layout_row);
 
     page.append(&workspace_group);
+    page.append(workspace_controls);
 
     let status = setting_label("Waiting for the Vanta compositor…", "display-live-info");
     status.set_selectable(true);

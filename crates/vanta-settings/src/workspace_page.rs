@@ -109,22 +109,8 @@ impl WorkspacePage {
 }
 
 pub(crate) fn make_workspace_page() -> WorkspacePage {
-    let page = GtkBox::new(Orientation::Vertical, 18);
-    page.set_hexpand(true);
-    page.set_vexpand(true);
-    page.set_margin_top(28);
-    page.set_margin_bottom(28);
-    page.set_margin_start(28);
-    page.set_margin_end(28);
-    page.add_css_class("display-page");
-
-    let heading = GtkBox::new(Orientation::Vertical, 5);
-    heading.append(&label("Workspaces", "display-title"));
-    heading.append(&label(
-        "Manage your virtual workspaces.",
-        "display-subtitle",
-    ));
-    page.append(&heading);
+    let controls = GtkBox::new(Orientation::Vertical, 10);
+    controls.set_hexpand(true);
 
     let group = GtkBox::new(Orientation::Vertical, 0);
     group.set_hexpand(true);
@@ -158,7 +144,7 @@ pub(crate) fn make_workspace_page() -> WorkspacePage {
     count_row.append(&count_name);
     count_row.append(&count_label);
     group.append(&count_row);
-    page.append(&group);
+    controls.append(&group);
 
     let actions = GtkBox::new(Orientation::Horizontal, 10);
     actions.set_hexpand(true);
@@ -171,7 +157,7 @@ pub(crate) fn make_workspace_page() -> WorkspacePage {
     status_label.set_hexpand(true);
     status_label.set_valign(gtk4::Align::Center);
     actions.append(&status_label);
-    page.append(&actions);
+    controls.append(&actions);
 
     let changing = Rc::new(Cell::new(false));
     let (command_sender, command_receiver) = mpsc::channel::<WorkspaceCommand>();
@@ -226,7 +212,7 @@ pub(crate) fn make_workspace_page() -> WorkspacePage {
         .expect("failed to start Vanta workspace monitor");
 
     WorkspacePage {
-        widget: page,
+        widget: controls,
         receiver,
         selector,
         count_label,

@@ -1260,12 +1260,12 @@ fn build_ui(application: &Application) {
 
     let overview_receiver = crate::overview::start_overview_monitor();
     let mut overview_labels: Vec<Label> = Vec::new();
-    let (display_page_widget, display_receiver, display_size_guard) =
-        display_page::make_display_page();
     let workspace_page = workspace_page::make_workspace_page();
+    let (display_page_widget, display_receiver, display_size_guard) =
+        display_page::make_display_page(&workspace_page.widget);
     let system_page = system_page::make_system_page();
 
-    let pages: [(&str, &str, &str, &[(&str, &str)]); 10] = [
+    let pages: [(&str, &str, &str, &[(&str, &str)]); 9] = [
         (
             "overview",
             "Overview",
@@ -1317,12 +1317,6 @@ fn build_ui(application: &Application) {
                     "Compositor layout settings will be connected through Vanta IPC.",
                 ),
             ],
-        ),
-        (
-            "workspaces",
-            "Workspaces",
-            "Manage your virtual workspaces.",
-            &[],
         ),
         (
             "network",
@@ -1397,8 +1391,6 @@ fn build_ui(application: &Application) {
             display_page_widget.clone()
         } else if id == "system" {
             system_page.widget.clone()
-        } else if id == "workspaces" {
-            workspace_page.widget.clone()
         } else if id == "sound" {
             let (page, commands) = sound_page::make_sound_page();
             sound_page_commands = Some(commands);
