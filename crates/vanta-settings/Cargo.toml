@@ -7,7 +7,6 @@ autobins = false
 [dependencies]
 smithay-client-toolkit = "0.21"
 wayland-client = "0.31"
-ab_glyph = "0.2.32"
 vanta-ipc = { path = "../vanta-ipc" }
 serde_json = "1"
 gtk4 = "0.10"
