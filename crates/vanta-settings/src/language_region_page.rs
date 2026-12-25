@@ -188,19 +188,109 @@ fn add_status_label(parent: &GtkBox) -> Label {
     label
 }
 
-fn searchable_dropdown(items: &[(String, String)], selected_id: &str) -> (DropDown, Vec<String>) {
-    let labels: Vec<String> = items.iter().map(|(_, label)| label.clone()).collect();
-    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+fn searchable_dropdown(
+    items: &[(String, String)],
+    selected_id: &str,
+) -> (DropDown, Vec<String>) {
     let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
 
-    let dropdown = DropDown::from_strings(&label_refs);
+    let search_strings: Vec<String> = items
+        .iter()
+        .map(|(id, label)| {
+            let mut aliases = vec![id.to_ascii_lowercase()];
+
+            aliases.extend(
+                id.split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_ascii_lowercase),
+            );
+
+            aliases.extend(
+                label
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_ascii_lowercase),
+            );
+
+            let country = id
+                .split(['_', '-'])
+                .nth(1)
+                .unwrap_or("")
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_uppercase();
+
+            match country.as_str() {
+                "GB" => aliases.extend([
+                    "uk".to_owned(),
+                    "britain".to_owned(),
+                    "british".to_owned(),
+                    "united kingdom".to_owned(),
+                ]),
+                "US" => aliases.extend([
+                    "usa".to_owned(),
+                    "america".to_owned(),
+                    "american".to_owned(),
+                    "united states".to_owned(),
+                ]),
+                _ => {}
+            }
+
+            format!("{label}\u{1f}{}", aliases.join(" "))
+        })
+        .collect();
+
+    let search_refs: Vec<&str> = search_strings.iter().map(String::as_str).collect();
+    let model = gtk4::StringList::new(&search_refs);
 
     let expression = gtk4::PropertyExpression::new(
         gtk4::StringObject::static_type(),
         None::<&gtk4::Expression>,
         "string",
     );
-    dropdown.set_expression(Some(&expression));
+
+    let dropdown = DropDown::new(Some(model), Some(&expression));
+
+    let factory = gtk4::SignalListItemFactory::new();
+
+    factory.connect_setup(|_, object| {
+        if let Some(item) = object.downcast_ref::<gtk4::ListItem>() {
+            let label = Label::new(None);
+            label.set_xalign(0.0);
+            item.set_child(Some(&label));
+        }
+    });
+
+    factory.connect_bind(|_, object| {
+        let Some(item) = object.downcast_ref::<gtk4::ListItem>() else {
+            return;
+        };
+        let Some(model_item) = item
+            .item()
+            .and_then(|item| item.downcast::<gtk4::StringObject>().ok())
+        else {
+            return;
+        };
+        let Some(label) = item
+            .child()
+            .and_then(|child| child.downcast::<Label>().ok())
+        else {
+            return;
+        };
+
+        let visible_label = model_item
+            .string()
+            .split('\u{1f}')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+
+        label.set_text(&visible_label);
+    });
+
+    dropdown.set_factory(Some(&factory));
+    dropdown.set_list_factory(Some(&factory));
     dropdown.set_enable_search(true);
 
     if let Some(index) = ids.iter().position(|id| id == selected_id) {
