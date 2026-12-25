@@ -8,6 +8,7 @@ mod network_page;
 mod notifications_page;
 mod overview;
 mod power_page;
+mod privacy_security_page;
 mod sound_page;
 mod system_page;
 mod wellbeing_page;
@@ -18,7 +19,8 @@ use std::time::Duration;
 use gtk4::prelude::*;
 use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, FlowBox, Image, Label,
-    Orientation, Scale, ScrolledWindow, Stack, StackTransitionType, ToggleButton,
+    Orientation, Popover, Scale, ScrolledWindow, SearchEntry, Stack, StackTransitionType,
+    ToggleButton,
 };
 
 const CSS: &str = r#"
@@ -31,6 +33,83 @@ window {
     background: rgba(20, 34, 57, 0.58);
     border-right: 1px solid rgba(190, 215, 255, 0.15);
     padding: 16px 10px;
+    min-width: 250px;
+    max-width: 250px;
+}
+
+.search-trigger {
+    background: rgba(105, 145, 195, 0.12);
+    color: #edf4ff;
+    border: 1px solid rgba(150, 185, 230, 0.24);
+    border-radius: 8px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 5px;
+    box-shadow: none;
+}
+
+.search-trigger:hover {
+    background: rgba(105, 160, 230, 0.24);
+    border-color: rgba(150, 195, 255, 0.38);
+}
+
+.search-popover,
+.search-popover > contents {
+    background: #142238;
+    color: #edf4ff;
+    border: 1px solid rgba(170, 200, 240, 0.22);
+    border-radius: 13px;
+}
+
+.search-content,
+.search-results {
+    background: transparent;
+}
+
+.search-entry,
+.search-entry text {
+    background: #091525;
+    background-color: #091525;
+    color: #edf4ff;
+    caret-color: #edf4ff;
+    border: 1px solid rgba(150, 185, 230, 0.35);
+    border-radius: 9px;
+    min-height: 38px;
+    padding: 4px 9px;
+}
+
+.search-entry:focus,
+.search-entry:focus text {
+    background: #091525;
+    color: #edf4ff;
+    border-color: #5599ed;
+    box-shadow: none;
+}
+
+.search-entry:focus {
+    border-color: #5599ed;
+    box-shadow: none;
+}
+
+.search-result {
+    background: rgba(105, 145, 195, 0.10);
+    color: #edf4ff;
+    border: 1px solid rgba(150, 185, 230, 0.12);
+    border-radius: 8px;
+    padding: 3px 5px;
+}
+
+.search-result:hover {
+    background: rgba(105, 160, 230, 0.22);
+    border-color: rgba(150, 195, 255, 0.28);
+}
+
+.search-result .card-title {
+    color: #edf4ff;
+}
+
+.search-result .card-description {
+    color: rgba(205, 222, 247, 0.72);
 }
 
 .brand {
@@ -818,6 +897,58 @@ fn apply_appearance_css(provider: &CssProvider, theme: u32, accent: u32, glass: 
                 color: {accent_color};
                 border-color: alpha({accent_color}, 0.35);
             }}
+            /* Keep search surfaces dark in both appearance modes */
+            .search-trigger {{
+                background: #1b304c;
+                color: #edf4ff;
+                border: 1px solid rgba(150, 185, 230, 0.28);
+                box-shadow: none;
+            }}
+            .search-trigger:hover {{
+                background: #29466b;
+                border-color: #5599ed;
+            }}
+            .search-popover,
+            .search-popover > contents {{
+                background: #142238;
+                color: #edf4ff;
+                border: 1px solid rgba(170, 200, 240, 0.22);
+            }}
+            .search-content,
+            .search-results {{
+                background: transparent;
+            }}
+            .search-entry,
+            .search-entry text {{
+                background: #091525;
+                background-color: #091525;
+                color: #edf4ff;
+                caret-color: #edf4ff;
+                border: 1px solid rgba(150, 185, 230, 0.35);
+            }}
+            .search-entry:focus,
+            .search-entry:focus text {{
+                background: #091525;
+                color: #edf4ff;
+                border-color: {accent_color};
+                box-shadow: none;
+            }}
+            .search-result {{
+                background: #1b304c;
+                color: #edf4ff;
+                border: 1px solid rgba(150, 185, 230, 0.18);
+            }}
+            .search-result:hover {{
+                background: #29466b;
+                border-color: alpha({accent_color}, 0.55);
+            }}
+            .search-result .card-title {{
+                color: #edf4ff;
+            }}
+            .search-result .card-description {{
+                color: #bdcde3;
+            }}
+
             .main-area button:not(.accent-swatch) {{
                 color: #263953;
             }}
@@ -1252,11 +1383,66 @@ fn build_ui(application: &Application) {
 
     // Navigation sidebar
     let sidebar = GtkBox::new(Orientation::Vertical, 4);
-    sidebar.set_width_request(245);
+    sidebar.set_width_request(250);
+    sidebar.set_hexpand(false);
+    sidebar.set_halign(gtk4::Align::Start);
     sidebar.add_css_class("sidebar");
 
-    sidebar.append(&label("VANTA", "brand"));
+    let brand_row = GtkBox::new(Orientation::Horizontal, 6);
+    brand_row.set_hexpand(true);
+    brand_row.set_halign(gtk4::Align::Fill);
+
+    let brand_label = label("VANTA", "brand");
+    brand_label.set_hexpand(true);
+    brand_label.set_valign(gtk4::Align::Center);
+    brand_row.append(&brand_label);
+
+    let search_button = Button::from_icon_name("system-search-symbolic");
+    search_button.set_tooltip_text(Some("Search settings"));
+    search_button.add_css_class("search-trigger");
+    search_button.set_valign(gtk4::Align::Center);
+    brand_row.append(&search_button);
+
+    sidebar.append(&brand_row);
     sidebar.append(&label("SYSTEM SETTINGS", "brand-subtitle"));
+
+    let search_popover = Popover::new();
+    search_popover.add_css_class("search-popover");
+    search_popover.set_parent(&search_button);
+    search_popover.set_has_arrow(true);
+
+    let search_content = GtkBox::new(Orientation::Vertical, 8);
+    search_content.add_css_class("search-content");
+    search_content.set_margin_top(10);
+    search_content.set_margin_bottom(10);
+    search_content.set_margin_start(10);
+    search_content.set_margin_end(10);
+    search_content.set_size_request(390, 420);
+
+    let search_entry = SearchEntry::new();
+    search_entry.add_css_class("search-entry");
+    search_entry.set_placeholder_text(Some("Search settings…"));
+    search_entry.set_hexpand(true);
+    search_content.append(&search_entry);
+
+    let search_scroll = ScrolledWindow::new();
+    search_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    search_scroll.set_vexpand(true);
+
+    let search_results = GtkBox::new(Orientation::Vertical, 3);
+    search_results.add_css_class("search-results");
+    search_results.set_hexpand(true);
+    search_scroll.set_child(Some(&search_results));
+    search_content.append(&search_scroll);
+
+    search_popover.set_child(Some(&search_content));
+
+    let search_popover_for_button = search_popover.clone();
+    let search_entry_for_button = search_entry.clone();
+    search_button.connect_clicked(move |_| {
+        search_popover_for_button.popup();
+        search_entry_for_button.grab_focus();
+    });
 
     let stack = Stack::new();
     stack.set_transition_type(StackTransitionType::Crossfade);
@@ -1271,7 +1457,7 @@ fn build_ui(application: &Application) {
         display_page::make_display_page(&workspace_page.widget);
     let system_page = system_page::make_system_page();
 
-    let pages: [(&str, &str, &str, &[(&str, &str)]); 12] = [
+    let pages: [(&str, &str, &str, &[(&str, &str)]); 13] = [
         (
             "overview",
             "Overview",
@@ -1399,9 +1585,456 @@ fn build_ui(application: &Application) {
             "Manage screen time and healthy break routines.",
             &[],
         ),
+        (
+            "privacy-security",
+            "Privacy & Security",
+            "Manage privacy, device access and system security.",
+            &[
+                ("Screen Lock", "Configure automatic screen locking."),
+                (
+                    "Location Services",
+                    "Manage access to location information.",
+                ),
+                (
+                    "File History & Wastebasket",
+                    "Manage file history and deleted files.",
+                ),
+                ("Diagnostics", "Review system diagnostics and reporting."),
+                ("Cameras", "Manage camera devices and access."),
+                ("Thunderbolt", "Manage Thunderbolt device security."),
+                ("Device Security", "Review hardware and device security."),
+            ],
+        ),
     ];
 
+    // Index pages, cards and individual settings areas, then aggregate
+    // their searchable terms into one result per destination page.
+    let mut search_items: Vec<(String, String, String, String)> = Vec::new();
+
+    for (id, title, description, cards) in pages.iter() {
+        let aliases = match *id {
+            "overview" => "home dashboard status system overview",
+            "appearance" => "personalization personalisation theme dark light mode accent colour color icons wallpaper",
+            "display" => "screens monitor resolution scaling refresh rate brightness layout orientation",
+            "network" => "wifi wi-fi wireless internet ethernet connection connectivity ip address",
+            "bluetooth" => "wireless paired devices adapters headphones speakers",
+            "sound" => "audio volume speakers microphone input output headphones mute",
+            "notifications" => "alerts banners applications app notifications do not disturb",
+            "power" => "battery energy charging saver power profiles performance",
+            "mouse-touchpad" => "pointer cursor mouse speed touchpad gestures scrolling clicking",
+            "system" => "hardware device information about operating system cpu processor memory ram storage graphics",
+            "language-region" => "language locale regional formats region keyboard layout date time clock timezone time zone formats",
+            "wellbeing" => "screen time breaks health focus usage routine",
+            "privacy-security" => "privacy security permissions protection screen lock location camera webcam thunderbolt devices diagnostics history wastebasket files reporting hardware access",
+            _ => "",
+        };
+
+        search_items.push((
+            id.to_string(),
+            title.to_string(),
+            format!("Settings page · {description}"),
+            format!("{title} {description} {aliases}").to_lowercase(),
+        ));
+
+        for (card_title, card_description) in *cards {
+            search_items.push((
+                id.to_string(),
+                (*card_title).to_string(),
+                format!("{title} · {card_description}"),
+                format!("{card_title} {card_description} {title} {aliases}").to_lowercase(),
+            ));
+        }
+
+        // Index individual settings areas and controls.
+        let areas: &[(&str, &str, &str)] = match *id {
+            "display" => &[
+                (
+                    "Displays",
+                    "Connected screens and display configuration.",
+                    "screen monitor external multiple",
+                ),
+                (
+                    "Resolution & Scaling",
+                    "Display resolution, scale and refresh rate.",
+                    "resolution scaling refresh rate pixels",
+                ),
+                (
+                    "Window Management",
+                    "Tiling and compositor window layout.",
+                    "windows tiling layout workspace compositor",
+                ),
+            ],
+            "network" => &[
+                (
+                    "Wi-Fi",
+                    "Enable or disable wireless networking.",
+                    "wireless wlan radio",
+                ),
+                (
+                    "Airplane Mode",
+                    "Turn wireless connections off or on.",
+                    "flight airplane wireless radio",
+                ),
+                (
+                    "Wi-Fi Hotspot",
+                    "Share your connection through a wireless hotspot.",
+                    "sharing access point tethering ssid password",
+                ),
+                (
+                    "Saved Wi-Fi Networks",
+                    "View and manage saved wireless networks.",
+                    "remembered known connections forget",
+                ),
+                (
+                    "Hidden Wi-Fi Network",
+                    "Connect to a network that does not broadcast its name.",
+                    "hidden ssid manual connection",
+                ),
+                (
+                    "Nearby Wi-Fi Networks",
+                    "Scan for available wireless networks.",
+                    "scan discover signal nearby",
+                ),
+                (
+                    "Ethernet",
+                    "View connected wired network interfaces.",
+                    "wired lan cable network device",
+                ),
+            ],
+            "bluetooth" => &[
+                (
+                    "Bluetooth Power",
+                    "Turn Bluetooth on or off.",
+                    "wireless radio enable disable",
+                ),
+                (
+                    "Bluetooth Adapter",
+                    "View Bluetooth adapter information.",
+                    "hardware controller status",
+                ),
+                (
+                    "Paired Devices",
+                    "View paired and connected Bluetooth devices.",
+                    "headphones speakers keyboard mouse accessories",
+                ),
+            ],
+            "sound" => &[
+                (
+                    "Audio Output",
+                    "Choose and inspect the default playback device.",
+                    "speaker output playback device",
+                ),
+                (
+                    "System Output Volume",
+                    "Adjust the overall speaker volume.",
+                    "volume loudness sound level",
+                ),
+                (
+                    "Speaker Test",
+                    "Test left, right and both speaker channels.",
+                    "audio test left right channels",
+                ),
+                (
+                    "Output Devices",
+                    "Select a speaker and adjust its volume.",
+                    "speakers headphones playback",
+                ),
+                (
+                    "Microphone Input",
+                    "View available recording and input devices.",
+                    "mic microphone recording capture",
+                ),
+                (
+                    "Microphone Gain",
+                    "Adjust the selected microphone input level.",
+                    "input sensitivity gain recording",
+                ),
+                (
+                    "Live Input Level",
+                    "Monitor the microphone signal level.",
+                    "meter monitoring microphone audio",
+                ),
+                (
+                    "Audio Recording",
+                    "Record a sample from the selected microphone.",
+                    "record recording capture sample",
+                ),
+                (
+                    "Audio Playback Test",
+                    "Play a recorded sample through a speaker.",
+                    "play playback test sound",
+                ),
+            ],
+            "notifications" => &[
+                (
+                    "Do Not Disturb",
+                    "Temporarily hide notification banners.",
+                    "quiet silence focus suppress alerts",
+                ),
+                (
+                    "Lock Screen Notifications",
+                    "Control notifications shown on the lock screen.",
+                    "lock screen privacy alerts",
+                ),
+                (
+                    "App Notifications",
+                    "Manage notification permissions for applications.",
+                    "applications apps per app permissions",
+                ),
+                (
+                    "Notification Banners",
+                    "Control pop-up notification banners.",
+                    "popup alerts show banners",
+                ),
+                (
+                    "Notification Sounds",
+                    "Control notification sounds for individual apps.",
+                    "audio sound alerts",
+                ),
+                (
+                    "Notification Content",
+                    "Control message details shown in notifications.",
+                    "message preview privacy details",
+                ),
+            ],
+            "power" => &[
+                (
+                    "Power Source",
+                    "View the current power source.",
+                    "ac adapter mains plugged charging",
+                ),
+                (
+                    "Batteries",
+                    "View battery status and information.",
+                    "battery capacity percentage charge",
+                ),
+                (
+                    "Power Profile",
+                    "View available system power profiles.",
+                    "balanced performance power saver energy",
+                ),
+                (
+                    "Performance",
+                    "View system performance and power status.",
+                    "efficiency performance energy",
+                ),
+            ],
+            "mouse-touchpad" => &[
+                (
+                    "Mouse",
+                    "Configure mouse behavior and buttons.",
+                    "pointer peripheral external mouse",
+                ),
+                (
+                    "Pointer Speed",
+                    "Adjust pointer movement speed.",
+                    "cursor sensitivity slow fast",
+                ),
+                (
+                    "Mouse Acceleration",
+                    "Configure mouse acceleration.",
+                    "pointer speed adaptive flat",
+                ),
+                (
+                    "Primary Button",
+                    "Choose left-handed or right-handed button order.",
+                    "left right handed clicking",
+                ),
+                (
+                    "Natural Scrolling",
+                    "Configure natural scrolling behavior.",
+                    "reverse direction scroll",
+                ),
+                (
+                    "Touchpad",
+                    "Enable or disable the touchpad.",
+                    "trackpad laptop gestures",
+                ),
+                (
+                    "Disable While Typing",
+                    "Prevent accidental touchpad input while typing.",
+                    "keyboard typing palm rejection",
+                ),
+                (
+                    "Disable While a Mouse Is Connected",
+                    "Control touchpad behavior when an external mouse is connected.",
+                    "external usb mouse",
+                ),
+                (
+                    "Secondary Click",
+                    "Choose the touchpad secondary-click gesture.",
+                    "right click two finger corner",
+                ),
+                (
+                    "Tap to Click",
+                    "Use touchpad taps as clicks.",
+                    "tap tapping touch",
+                ),
+                (
+                    "Scroll Method",
+                    "Choose two-finger or edge scrolling.",
+                    "two finger edge scroll",
+                ),
+                (
+                    "Pointing Stick",
+                    "Configure pointing-stick speed and acceleration.",
+                    "trackpoint nub pointer",
+                ),
+            ],
+            "system" => &[
+                (
+                    "Hardware Information",
+                    "View information about system hardware.",
+                    "cpu processor memory ram storage graphics gpu device",
+                ),
+                (
+                    "Software Information",
+                    "View operating system and software details.",
+                    "os version kernel distribution release",
+                ),
+                (
+                    "System Details",
+                    "Open detailed hardware and software information.",
+                    "about specifications report copy",
+                ),
+            ],
+            "language-region" => &[
+                (
+                    "System Language",
+                    "Choose the language used by system applications.",
+                    "locale translation interface language",
+                ),
+                (
+                    "Regional Formats",
+                    "Configure date, time, number and currency formats.",
+                    "region country locale currency decimal",
+                ),
+                (
+                    "Keyboard Layout",
+                    "Choose the keyboard layout used for typing.",
+                    "keyboard input xkb typing keys",
+                ),
+                (
+                    "Date & Time",
+                    "Open date and time preferences.",
+                    "clock calendar time date",
+                ),
+                (
+                    "Automatic Date & Time",
+                    "Synchronize the system clock automatically.",
+                    "ntp network time synchronization",
+                ),
+                (
+                    "Time Zone",
+                    "Choose the system time zone.",
+                    "timezone utc location clock",
+                ),
+                (
+                    "Clock Format",
+                    "Choose a 12-hour or 24-hour clock.",
+                    "time display am pm",
+                ),
+                (
+                    "Calendar Display",
+                    "Configure date, weekday, seconds and week-number display.",
+                    "calendar weekday seconds week numbers top bar",
+                ),
+            ],
+            "wellbeing" => &[
+                (
+                    "Daily Screen-Time Limit",
+                    "Set a daily usage target and warning.",
+                    "screen time usage hours limit",
+                ),
+                (
+                    "Screen-Time Warning",
+                    "Choose when to receive a usage warning.",
+                    "notification reminder minutes",
+                ),
+                (
+                    "Grayscale at Limit",
+                    "Enable grayscale when the daily limit is reached.",
+                    "monochrome black white display",
+                ),
+                (
+                    "Eyesight Breaks",
+                    "Schedule regular breaks to rest your eyes.",
+                    "eye rest vision interval duration",
+                ),
+                (
+                    "Movement Breaks",
+                    "Schedule regular movement breaks.",
+                    "exercise stretch activity interval duration",
+                ),
+            ],
+            "privacy-security" => &[
+                (
+                    "Screen Lock",
+                    "Configure automatic screen locking and lock-screen protection.",
+                    "lock password authentication idle timeout security",
+                ),
+                (
+                    "Location Services",
+                    "Manage applications and services that access location information.",
+                    "gps geolocation location permissions tracking",
+                ),
+                (
+                    "File History & Wastebasket",
+                    "Manage file history, retention and deleted files.",
+                    "backup trash recycle bin deleted files restore retention",
+                ),
+                (
+                    "Diagnostics",
+                    "Review diagnostic information and system reporting preferences.",
+                    "telemetry reports crash logs error reporting",
+                ),
+                (
+                    "Cameras",
+                    "Manage connected cameras and camera access.",
+                    "webcam video camera permissions devices",
+                ),
+                (
+                    "Thunderbolt",
+                    "Manage Thunderbolt peripherals and device authorization.",
+                    "usb-c thunderbolt external peripherals authorization",
+                ),
+                (
+                    "Device Security",
+                    "Review hardware security and device protection.",
+                    "hardware secure boot firmware tpm protection",
+                ),
+            ],
+            _ => &[],
+        };
+
+        for (area_title, area_description, area_keywords) in areas {
+            search_items.push((
+                id.to_string(),
+                (*area_title).to_string(),
+                format!("{title} · {area_description}"),
+                format!("{area_title} {area_description} {title} {aliases} {area_keywords}")
+                    .to_lowercase(),
+            ));
+        }
+    }
+
+    // Keep one honest, page-level destination while retaining all indexed
+    // aliases, card names and settings-area keywords for search matching.
+    let mut page_search_items: Vec<(String, String, String, String)> = Vec::new();
+
+    for (page_id, title, detail, searchable_text) in search_items {
+        if let Some(existing) = page_search_items.iter_mut().find(|item| item.0 == page_id) {
+            existing.3.push(' ');
+            existing.3.push_str(&searchable_text);
+        } else {
+            page_search_items.push((page_id, title, detail, searchable_text));
+        }
+    }
+
+    let search_items = page_search_items;
+
     let mut navigation_buttons: Vec<Button> = Vec::new();
+    let mut navigation_page_ids: Vec<String> = Vec::new();
     let mut sound_page_commands = None;
 
     for (id, title, description, cards) in pages {
@@ -1411,6 +2044,8 @@ fn build_ui(application: &Application) {
             notifications_page::make_notifications_page()
         } else if id == "wellbeing" {
             wellbeing_page::make_wellbeing_page()
+        } else if id == "privacy-security" {
+            privacy_security_page::make_privacy_security_page()
         } else if id == "overview" {
             let (page, labels) = make_overview_page();
             overview_labels = labels;
@@ -1458,8 +2093,87 @@ fn build_ui(application: &Application) {
         });
 
         navigation_buttons.push(button.clone());
+        navigation_page_ids.push(id.to_string());
         sidebar.append(&button);
     }
+
+    // Filter every indexed destination as the user types.
+    // Matching is substring-based and deliberately has no result limit.
+    let search_items_for_filter = search_items.clone();
+    let search_results_for_filter = search_results.clone();
+    let stack_for_search = stack.clone();
+    let navigation_buttons_for_search = navigation_buttons.clone();
+    let navigation_page_ids_for_search = navigation_page_ids.clone();
+    let popover_for_search = search_popover.clone();
+
+    search_entry.connect_search_changed(move |entry| {
+        while let Some(child) = search_results_for_filter.first_child() {
+            search_results_for_filter.remove(&child);
+        }
+
+        let query = entry.text().trim().to_lowercase();
+
+        if query.is_empty() {
+            search_results_for_filter.append(&label(
+                "Type to discover settings across Vanta.",
+                "card-description",
+            ));
+            return;
+        }
+
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        let mut match_count = 0usize;
+
+        for (page_id, title, detail, searchable_text) in &search_items_for_filter {
+            if !terms.iter().all(|term| searchable_text.contains(term)) {
+                continue;
+            }
+
+            match_count += 1;
+
+            let result_button = Button::new();
+            result_button.set_hexpand(true);
+            result_button.set_halign(gtk4::Align::Fill);
+            result_button.add_css_class("search-result");
+
+            let result_content = GtkBox::new(Orientation::Vertical, 2);
+            result_content.set_margin_top(5);
+            result_content.set_margin_bottom(5);
+            result_content.set_margin_start(7);
+            result_content.set_margin_end(7);
+
+            result_content.append(&label(title, "card-title"));
+            result_content.append(&label(detail, "card-description"));
+            result_button.set_child(Some(&result_content));
+
+            let destination = page_id.clone();
+            let stack_for_result = stack_for_search.clone();
+            let buttons_for_result = navigation_buttons_for_search.clone();
+            let page_ids_for_result = navigation_page_ids_for_search.clone();
+            let popover_for_result = popover_for_search.clone();
+
+            result_button.connect_clicked(move |_| {
+                stack_for_result.set_visible_child_name(&destination);
+
+                for (index, button) in buttons_for_result.iter().enumerate() {
+                    button.remove_css_class("selected");
+
+                    if page_ids_for_result.get(index) == Some(&destination) {
+                        button.add_css_class("selected");
+                    }
+                }
+
+                popover_for_result.popdown();
+            });
+
+            search_results_for_filter.append(&result_button);
+        }
+
+        if match_count == 0 {
+            search_results_for_filter
+                .append(&label("No matching settings found.", "card-description"));
+        }
+    });
 
     // Subscribe to audio updates only while the Sound page is visible.
     if let Some(commands) = sound_page_commands {
