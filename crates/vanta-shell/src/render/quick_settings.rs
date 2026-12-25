@@ -1,6 +1,7 @@
 use super::{font::FontRenderer, primitives::Canvas, theme::Theme};
 use crate::widgets::button::{Button, ButtonState};
 use crate::widgets::slider::{Slider, SliderStyle};
+use crate::widgets::{card::Card, panel::Panel};
 
 const MAX_VISIBLE_WORKSPACES: u32 = 10;
 
@@ -195,7 +196,20 @@ pub fn draw(
 
     // Dark graphite popup. Individual surfaces provide separation;
     // avoid full-width decorative borders and divider lines.
-    canvas.rounded_rect_f(2.0, 2.0, w - 4.0, h - 4.0, 29.0, colors.quick_panel);
+    Panel {
+        surface: Card {
+            x: 2.0,
+            y: 2.0,
+            width: w - 4.0,
+            height: h - 4.0,
+            radius: 29.0,
+            surface_color: colors.quick_panel,
+            highlight: None,
+            border_color: None,
+        },
+        padding: 0.0,
+    }
+    .draw(canvas);
 
     // Header
     if expanded == ConnectivityPanel::Workspaces {
@@ -1712,9 +1726,22 @@ fn draw_tile(
     let surface = if active { 0xE52B78B8 } else { 0xB8323944 };
     let outline = if active { 0x907FCBFF } else { 0x557F8B9C };
 
-    canvas.rounded_rect_f(x, y, width, height, 17.0, surface);
-    canvas.rounded_rect_f(x + 1.0, y + 1.0, width - 2.0, 1.2, 0.6, 0x35FFFFFF);
-    canvas.rounded_rect_f(x, y, width, height, 17.0, outline);
+    crate::widgets::card::Card {
+        x,
+        y,
+        width,
+        height,
+        radius: 17.0,
+        surface_color: surface,
+        highlight: Some(crate::widgets::card::CardHighlight {
+            inset: 1.0,
+            height: 1.2,
+            radius: 0.6,
+            color: 0x35FFFFFF,
+        }),
+        border_color: Some(outline),
+    }
+    .draw(canvas);
 
     font.draw_text(canvas, x + 14.0, y + 28.0, title, colors.text, 15.0);
     font.draw_text(canvas, x + 14.0, y + 49.0, status, colors.text_muted, 10.0);
