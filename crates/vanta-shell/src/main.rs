@@ -1735,10 +1735,6 @@ impl VantaShell {
     }
 
     fn close_application_grid(&mut self) {
-        eprintln!(
-            "VANTA_APP_GRID_CLOSE_CALLER:\n{}",
-            std::backtrace::Backtrace::force_capture()
-        );
         self.application_grid_layer = None;
         self.application_grid_redraw_pending = false;
         self.application_grid_first_configure = true;
@@ -2499,30 +2495,6 @@ impl PointerHandler for VantaShell {
                 .is_some_and(|layer| &event.surface == layer.wl_surface());
 
             let (x, y) = event.position;
-
-            if std::env::var_os("VANTA_TRACE_CLICKS").is_some()
-                && matches!(
-                    &event.kind,
-                    PointerEventKind::Press {
-                        button: BTN_LEFT,
-                        ..
-                    } | PointerEventKind::Release {
-                        button: BTN_LEFT,
-                        ..
-                    }
-                )
-            {
-                eprintln!(
-                    "VANTA_CLICK_TRACE: kind={:?} pos=({x:.1},{y:.1}) panel={} dock={} quick={} grid={} grid_open={} release_matches_press={}",
-                    event.kind,
-                    is_panel_surface,
-                    is_dock_surface,
-                    is_quick_settings_surface,
-                    is_grid_surface,
-                    self.application_grid_layer.is_some(),
-                    left_release_matches_press,
-                );
-            }
 
             if is_quick_settings_surface {
                 let next_action_hovered = match &event.kind {

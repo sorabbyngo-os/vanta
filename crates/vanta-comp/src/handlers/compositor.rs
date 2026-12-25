@@ -34,27 +34,11 @@ impl CompositorHandler for Vanta {
 
         let known_layer_surfaces: Vec<_> = self.shell_state().layer_surfaces().collect();
 
-        if std::env::var_os("VANTA_LAYER_COMMIT_DIAG").is_some() {
-            let committed_id = surface.id();
-            let registered_ids: Vec<_> = known_layer_surfaces
-                .iter()
-                .map(|layer| layer.wl_surface().id())
-                .collect();
-
-            eprintln!(
-                "[LAYER-COMMIT-DIAG] committed={:?} registered_count={} registered={:?}",
-                committed_id,
-                registered_ids.len(),
-                registered_ids,
-            );
-        }
-
         let layer_surface = known_layer_surfaces
             .into_iter()
             .find(|layer| layer.wl_surface() == surface);
 
         if let Some(layer_surface) = layer_surface {
-            eprintln!("[REDRAW-DIAG] layer commit processed");
             layer_surface.send_pending_configure();
 
             let mut exclusive_focus = None;

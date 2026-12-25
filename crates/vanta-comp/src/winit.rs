@@ -91,7 +91,6 @@ pub fn init_winit(
         .handle()
         .insert_source(redraw_receiver, move |event, _, _state| {
             if let channel::Event::Msg(()) = event {
-                eprintln!("[REDRAW-DIAG] calloop notification received");
                 redraw_window.request_redraw();
             }
         })?;
@@ -207,7 +206,6 @@ pub fn init_winit(
                     }
                 }
                 WinitEvent::Redraw => {
-                    eprintln!("[REDRAW-DIAG] Winit Redraw event");
                     let motion_active = state.advance_motion();
 
                     let size = backend.window_size();
