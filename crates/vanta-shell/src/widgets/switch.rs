@@ -15,11 +15,15 @@ pub struct Switch {
 
 impl Switch {
     pub fn draw(&self, canvas: &mut Canvas<'_>) {
-        if !self.position.is_finite()
+        if !self.x.is_finite()
+            || !self.y.is_finite()
+            || !self.position.is_finite()
             || !self.width.is_finite()
             || !self.height.is_finite()
             || self.width <= 0.0
-            || self.height <= 0.0
+            || self.height <= 4.0
+            || !(self.x + self.width).is_finite()
+            || !(self.y + self.height).is_finite()
         {
             return;
         }
