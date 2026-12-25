@@ -1,5 +1,5 @@
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, ComboBoxText, Label, Orientation};
+use gtk4::{Box as GtkBox, DropDown, Label, Orientation};
 use std::process::Command;
 
 fn read_output(program: &str, args: &[&str]) -> String {
@@ -188,6 +188,28 @@ fn add_status_label(parent: &GtkBox) -> Label {
     label
 }
 
+fn searchable_dropdown(items: &[(String, String)], selected_id: &str) -> (DropDown, Vec<String>) {
+    let labels: Vec<String> = items.iter().map(|(_, label)| label.clone()).collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+
+    let dropdown = DropDown::from_strings(&label_refs);
+
+    let expression = gtk4::PropertyExpression::new(
+        gtk4::StringObject::static_type(),
+        None::<&gtk4::Expression>,
+        "string",
+    );
+    dropdown.set_expression(Some(&expression));
+    dropdown.set_enable_search(true);
+
+    if let Some(index) = ids.iter().position(|id| id == selected_id) {
+        dropdown.set_selected(index as u32);
+    }
+
+    (dropdown, ids)
+}
+
 pub(crate) fn make_language_region_page() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 16);
     page.set_hexpand(true);
@@ -214,7 +236,6 @@ pub(crate) fn make_language_region_page() -> GtkBox {
     );
 
     add_field_label(&language_section, "System language");
-    let languages = ComboBoxText::new();
     let current_language = std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into());
     let mut locale_list: Vec<String> = read_output("localectl", &["list-locales"])
         .lines()
@@ -239,19 +260,24 @@ pub(crate) fn make_language_region_page() -> GtkBox {
         "3166-1",
         "alpha_2",
     );
-    for locale in &locale_list {
-        let mut label = locale_label(locale, &language_names, &country_names);
-        if !installed_locales.contains(locale) {
-            label.push_str(" — unavailable");
-        }
-        languages.append(Some(locale), &label);
-    }
-    languages.set_active_id(Some(&current_language));
+    let language_items: Vec<(String, String)> = locale_list
+        .iter()
+        .map(|locale| {
+            let mut label = locale_label(locale, &language_names, &country_names);
+            if !installed_locales.contains(locale) {
+                label.push_str(" — unavailable");
+            }
+            (locale.clone(), label)
+        })
+        .collect();
+
+    let (languages, language_ids) = searchable_dropdown(&language_items, &current_language);
+    language_section.append(&languages);
 
     let language_status = add_status_label(&language_section);
     let language_status_for_change = language_status.clone();
-    languages.connect_changed(move |combo| {
-        let Some(locale) = combo.active_id() else {
+    languages.connect_selected_notify(move |dropdown| {
+        let Some(locale) = language_ids.get(dropdown.selected() as usize).cloned() else {
             return;
         };
 
@@ -267,18 +293,17 @@ pub(crate) fn make_language_region_page() -> GtkBox {
             }
             Ok(output) => {
                 let error = String::from_utf8_lossy(&output.stderr);
-                language_status_for_change.set_text(
-                    &format!("Could not change system language: {}", error.trim()),
-                );
+                language_status_for_change.set_text(&format!(
+                    "Could not change system language: {}",
+                    error.trim()
+                ));
             }
             Err(error) => {
-                language_status_for_change.set_text(
-                    &format!("Could not run the language command: {error}"),
-                );
+                language_status_for_change
+                    .set_text(&format!("Could not run the language command: {error}"));
             }
         }
     });
-    language_section.append(&languages);
     panel.append(&language_section);
 
     let divider = gtk4::Separator::new(Orientation::Horizontal);
@@ -298,7 +323,6 @@ pub(crate) fn make_language_region_page() -> GtkBox {
     );
 
     add_field_label(&region_section, "Region");
-    let regions = ComboBoxText::new();
     let current_region = setting_value("org.gnome.system.locale", "region");
     let effective_region = if current_region.is_empty() {
         current_language.clone()
@@ -307,32 +331,39 @@ pub(crate) fn make_language_region_page() -> GtkBox {
     };
 
     let mut region_locales = locale_list.clone();
-    if !region_locales.iter().any(|locale| locale == &effective_region) {
+    if !region_locales
+        .iter()
+        .any(|locale| locale == &effective_region)
+    {
         region_locales.push(effective_region.clone());
     }
     region_locales.sort();
     region_locales.dedup();
 
-    for locale in &region_locales {
-        let mut label = locale_label(locale, &language_names, &country_names);
-        if !installed_locales.contains(locale) {
-            label.push_str(" — unavailable");
-        }
-        regions.append(Some(locale), &label);
-    }
+    let region_items: Vec<(String, String)> = region_locales
+        .iter()
+        .map(|locale| {
+            let mut label = locale_label(locale, &language_names, &country_names);
+            if !installed_locales.contains(locale) {
+                label.push_str(" — unavailable");
+            }
+            (locale.clone(), label)
+        })
+        .collect();
 
-    regions.set_active_id(Some(&effective_region));
+    let (regions, region_ids) = searchable_dropdown(&region_items, &effective_region);
+    region_section.append(&regions);
 
     let region_status = add_status_label(&region_section);
     if current_region.is_empty() {
-        region_status.set_text(
-            &format!("Using the system language for regional formats ({effective_region})."),
-        );
+        region_status.set_text(&format!(
+            "Using the system language for regional formats ({effective_region})."
+        ));
     }
 
     let region_status_for_change = region_status.clone();
-    regions.connect_changed(move |combo| {
-        let Some(region) = combo.active_id() else {
+    regions.connect_selected_notify(move |dropdown| {
+        let Some(region) = region_ids.get(dropdown.selected() as usize).cloned() else {
             return;
         };
 
@@ -346,21 +377,18 @@ pub(crate) fn make_language_region_page() -> GtkBox {
             .status()
         {
             Ok(status) if status.success() => {
-                region_status_for_change.set_text(
-                    &format!("Regional formats updated: {region}."),
-                );
+                region_status_for_change.set_text(&format!("Regional formats updated: {region}."));
             }
             Ok(_) => {
                 region_status_for_change.set_text("Could not update regional formats.");
             }
             Err(error) => {
-                region_status_for_change.set_text(
-                    &format!("Could not run the regional-format command: {error}"),
-                );
+                region_status_for_change.set_text(&format!(
+                    "Could not run the regional-format command: {error}"
+                ));
             }
         }
     });
-    region_section.append(&regions);
     panel.append(&region_section);
 
     let divider = gtk4::Separator::new(Orientation::Horizontal);
@@ -380,7 +408,6 @@ pub(crate) fn make_language_region_page() -> GtkBox {
     );
 
     add_field_label(&keyboard_section, "Layout");
-    let layouts = ComboBoxText::new();
     let current_layout = current_gnome_layout();
 
     let mut layout_list = xkb_layouts();
@@ -399,29 +426,27 @@ pub(crate) fn make_language_region_page() -> GtkBox {
     layout_list.sort_by(|left, right| left.1.cmp(&right.1));
     layout_list.dedup_by(|left, right| left.0 == right.0);
 
-    for (layout, label) in &layout_list {
-        layouts.append(Some(layout), &format!("{label} ({layout})"));
-    }
-    layouts.set_active_id(Some(&current_layout));
+    let layout_items: Vec<(String, String)> = layout_list
+        .iter()
+        .map(|(layout, label)| (layout.clone(), format!("{label} ({layout})")))
+        .collect();
+
+    let (layouts, layout_ids) = searchable_dropdown(&layout_items, &current_layout);
+    keyboard_section.append(&layouts);
 
     let keyboard_status = add_status_label(&keyboard_section);
     let keyboard_status_for_change = keyboard_status.clone();
-    layouts.connect_changed(move |combo| {
-        let Some(layout) = combo.active_id() else {
+    layouts.connect_selected_notify(move |dropdown| {
+        let Some(layout) = layout_ids.get(dropdown.selected() as usize).cloned() else {
             return;
         };
 
-        if set_gnome_layout(layout.as_str()) {
-            keyboard_status_for_change.set_text(
-                &format!("Keyboard layout updated: {layout}."),
-            );
+        if set_gnome_layout(&layout) {
+            keyboard_status_for_change.set_text(&format!("Keyboard layout updated: {layout}."));
         } else {
-            keyboard_status_for_change.set_text(
-                "Could not update the keyboard layout.",
-            );
+            keyboard_status_for_change.set_text("Could not update the keyboard layout.");
         }
     });
-    keyboard_section.append(&layouts);
     panel.append(&keyboard_section);
 
     page.append(&panel);
