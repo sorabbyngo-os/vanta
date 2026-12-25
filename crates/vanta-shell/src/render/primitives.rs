@@ -359,6 +359,11 @@ impl<'a> Canvas<'a> {
 
         const SAMPLE_OFFSETS: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
 
+        let alpha = (color >> 24) & 0xFF;
+        let red = (color >> 16) & 0xFF;
+        let green = (color >> 8) & 0xFF;
+        let blue = color & 0xFF;
+
         let inner_left = x + radius;
         let inner_right = right - radius;
         let inner_top = y + radius;
@@ -443,7 +448,7 @@ impl<'a> Canvas<'a> {
                 }
 
                 if covered != 0 {
-                    self.blend_coverage(px as i32, py as i32, color, covered as f32 / 16.0);
+                    self.blend_coverage_clipped(px, py, red, green, blue, alpha, covered);
                 }
             }
         }
@@ -533,6 +538,44 @@ impl<'a> Canvas<'a> {
 
     pub fn horizontal_line(&mut self, x: u32, y: u32, width: u32, color: u32) {
         self.fill_rect(x, y, width, 1, color);
+    }
+
+    // Coordinates are already clipped by rounded_rect_f().
+    // Keep this path free of repeated bounds checks and colour unpacking.
+    fn blend_coverage_clipped(
+        &mut self,
+        x: u32,
+        y: u32,
+        red: u32,
+        green: u32,
+        blue: u32,
+        alpha: u32,
+        covered_samples: u32,
+    ) {
+        let effective_alpha = (alpha * covered_samples + 8) / 16;
+        if effective_alpha == 0 {
+            return;
+        }
+
+        let inverse = 255 - effective_alpha;
+        let source_red = (red * effective_alpha + 127) / 255;
+        let source_green = (green * effective_alpha + 127) / 255;
+        let source_blue = (blue * effective_alpha + 127) / 255;
+
+        let index = ((y * self.width + x) * 4) as usize;
+        let destination_blue = self.pixels[index] as u32;
+        let destination_green = self.pixels[index + 1] as u32;
+        let destination_red = self.pixels[index + 2] as u32;
+        let destination_alpha = self.pixels[index + 3] as u32;
+
+        self.pixels[index] =
+            (source_blue + (destination_blue * inverse + 127) / 255).min(255) as u8;
+        self.pixels[index + 1] =
+            (source_green + (destination_green * inverse + 127) / 255).min(255) as u8;
+        self.pixels[index + 2] =
+            (source_red + (destination_red * inverse + 127) / 255).min(255) as u8;
+        self.pixels[index + 3] =
+            (effective_alpha + (destination_alpha * inverse + 127) / 255).min(255) as u8;
     }
 
     fn blend_span(&mut self, y: u32, start_x: u32, end_x: u32, color: u32) {
