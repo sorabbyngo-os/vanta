@@ -158,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("vanta-comp: notification bus name: {notification_bus_name}");
 
     let mut children = ChildProcesses {
-        controls: Some(spawn_controls_service()?),
+        controls: spawn_controls_service()?,
         notifications: Some(spawn_notifications_service()?),
         shell: None,
         spatial: None,
@@ -292,7 +292,28 @@ fn stop_child(child: &mut Option<std::process::Child>, name: &str) {
     }
 }
 
-fn spawn_controls_service() -> std::io::Result<std::process::Child> {
+fn spawn_controls_service() -> std::io::Result<Option<std::process::Child>> {
+    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let socket_path = std::path::PathBuf::from(runtime_dir).join("vanta-controls.sock");
+
+        match std::os::unix::net::UnixStream::connect(&socket_path) {
+            Ok(stream) => {
+                drop(stream);
+                eprintln!(
+                    "vanta-comp: reusing existing controls service at {}",
+                    socket_path.display()
+                );
+                return Ok(None);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+
     let service_path = std::env::current_exe()?
         .parent()
         .map(|dir| dir.join("vanta-controls-service"))
@@ -320,7 +341,7 @@ fn spawn_controls_service() -> std::io::Result<std::process::Child> {
         "vanta-comp: started vanta-controls-service (pid {})",
         child.id()
     );
-    Ok(child)
+    Ok(Some(child))
 }
 
 fn spawn_notifications_service() -> std::io::Result<std::process::Child> {
