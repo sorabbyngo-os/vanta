@@ -188,10 +188,7 @@ fn add_status_label(parent: &GtkBox) -> Label {
     label
 }
 
-fn searchable_dropdown(
-    items: &[(String, String)],
-    selected_id: &str,
-) -> (DropDown, Vec<String>) {
+fn searchable_dropdown(items: &[(String, String)], selected_id: &str) -> (DropDown, Vec<String>) {
     let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
 
     let search_strings: Vec<String> = items
@@ -538,6 +535,13 @@ pub(crate) fn make_language_region_page() -> GtkBox {
         }
     });
     panel.append(&keyboard_section);
+
+    let divider = gtk4::Separator::new(Orientation::Horizontal);
+    divider.set_margin_start(14);
+    divider.set_margin_end(14);
+    panel.append(&divider);
+
+    panel.append(&crate::datetime_page::make_datetime_page());
 
     page.append(&panel);
     page
