@@ -5,6 +5,8 @@ mod application_worker;
 mod control_worker;
 mod dock_preferences;
 mod ipc;
+mod notification_audio;
+mod notification_preferences;
 mod notification_worker;
 mod power_worker;
 mod render;
@@ -292,6 +294,11 @@ fn main() {
         application_grid_keyboard_focused: false,
         application_grid_search_focused: false,
         quick_settings_expanded: render::quick_settings::ConnectivityPanel::None,
+        notification_mode: render::quick_settings::NotificationMode::Silent,
+        notification_preferences: notification_preferences::NotificationPreferences::load(),
+        notification_preferences_dirty: false,
+        notification_volume_slider_dragging: false,
+        notification_duration_slider_dragging: false,
         quick_settings_action_hovered: None,
         quick_settings_action_pressed: None,
         quick_settings_pointer_down: false,
@@ -552,6 +559,11 @@ struct VantaShell {
     application_grid_keyboard_focused: bool,
     application_grid_search_focused: bool,
     quick_settings_expanded: render::quick_settings::ConnectivityPanel,
+    notification_mode: render::quick_settings::NotificationMode,
+    notification_preferences: notification_preferences::NotificationPreferences,
+    notification_preferences_dirty: bool,
+    notification_volume_slider_dragging: bool,
+    notification_duration_slider_dragging: bool,
     quick_settings_action_hovered: Option<render::quick_settings::ControlAction>,
     quick_settings_action_pressed: Option<render::quick_settings::ControlAction>,
     quick_settings_pointer_down: bool,
@@ -742,6 +754,45 @@ impl VantaShell {
         }
     }
 
+    fn update_notification_volume_slider(&mut self, x: f64) {
+        let percent = (((x - 44.0) / 288.0) * 100.0).round().clamp(0.0, 100.0) as u32;
+
+        if self.notification_preferences.volume_percent == percent {
+            return;
+        }
+
+        self.notification_preferences.volume_percent = percent;
+        self.notification_preferences_dirty = true;
+        self.request_quick_settings_redraw();
+    }
+
+    fn update_notification_duration_slider(&mut self, x: f64) {
+        let duration = (200.0 + ((x - 44.0) / 288.0) * 800.0)
+            .round()
+            .clamp(200.0, 1000.0) as u32;
+
+        if self.notification_preferences.duration_ms == duration {
+            return;
+        }
+
+        self.notification_preferences.duration_ms = duration;
+        self.notification_preferences_dirty = true;
+        self.request_quick_settings_redraw();
+    }
+
+    fn save_notification_preferences(&mut self) {
+        if !self.notification_preferences_dirty {
+            return;
+        }
+
+        match self.notification_preferences.save() {
+            Ok(()) => self.notification_preferences_dirty = false,
+            Err(error) => {
+                eprintln!("vanta-shell: could not save notification preferences: {error}")
+            }
+        }
+    }
+
     fn update_brightness_slider(&mut self, x: f64) {
         let percent = (((x - 44.0) / 288.0) * 100.0).round().clamp(0.0, 100.0) as u32;
 
@@ -760,6 +811,16 @@ impl VantaShell {
     fn handle_notification_event(&mut self, event: vanta_notifications::NotificationEvent) {
         match event {
             vanta_notifications::NotificationEvent::Added(notification) => {
+                eprintln!(
+                    "vanta-shell: notification audio check: mode={:?}",
+                    self.notification_mode
+                );
+                if self.notification_mode == render::quick_settings::NotificationMode::Sound {
+                    notification_audio::play_notification_tone(
+                        self.notification_preferences.volume_percent,
+                        self.notification_preferences.duration_ms,
+                    );
+                }
                 eprintln!(
                     "vanta-shell: notification {} from {}: {}",
                     notification.id, notification.app_name, notification.summary
@@ -1320,6 +1381,28 @@ impl VantaShell {
                     render::quick_settings::ConnectivityPanel::Appearance;
                 self.request_quick_settings_redraw();
             }
+            Some(render::quick_settings::ControlAction::OpenNotifications) => {
+                self.quick_settings_expanded =
+                    render::quick_settings::ConnectivityPanel::Notifications;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::SetNotificationVolumePercent(percent)) => {
+                self.notification_preferences.volume_percent = percent.clamp(0, 100);
+                self.notification_preferences_dirty = true;
+                self.save_notification_preferences();
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::SetNotificationDurationMs(duration)) => {
+                self.notification_preferences.duration_ms = duration.clamp(200, 1000);
+                self.notification_preferences_dirty = true;
+                self.save_notification_preferences();
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::SetNotificationMode(mode)) => {
+                eprintln!("vanta-shell: notification mode selected: {mode:?}");
+                self.notification_mode = mode;
+                self.request_quick_settings_redraw();
+            }
             Some(render::quick_settings::ControlAction::OpenKeyboardBacklight) => {
                 if self.control_state.keyboard_backlight.is_some() {
                     self.quick_settings_expanded =
@@ -1568,6 +1651,9 @@ impl VantaShell {
                 self.power_confirmation,
                 &self.theme,
                 self.quick_settings_expanded,
+                self.notification_mode,
+                self.notification_preferences.volume_percent,
+                self.notification_preferences.duration_ms,
                 self.quick_settings_action_hovered.clone(),
                 self.quick_settings_action_pressed.clone(),
                 &self.source_mute_values,
@@ -2524,6 +2610,18 @@ impl PointerHandler for VantaShell {
                             self.last_source_volume_slider_percent = None;
                             self.update_source_volume_slider(x);
                         }
+                        Some(
+                            render::quick_settings::ControlAction::SetNotificationVolumePercent(_),
+                        ) => {
+                            self.notification_volume_slider_dragging = true;
+                            self.update_notification_volume_slider(x);
+                        }
+                        Some(render::quick_settings::ControlAction::SetNotificationDurationMs(
+                            _,
+                        )) => {
+                            self.notification_duration_slider_dragging = true;
+                            self.update_notification_duration_slider(x);
+                        }
                         Some(render::quick_settings::ControlAction::SetBrightnessPercent(_)) => {
                             self.brightness_slider_dragging = true;
                             self.last_brightness_slider_percent = None;
@@ -2546,6 +2644,14 @@ impl PointerHandler for VantaShell {
                         if self.source_volume_slider_dragging.is_some() =>
                     {
                         self.update_source_volume_slider(x);
+                    }
+                    PointerEventKind::Motion { .. } if self.notification_volume_slider_dragging => {
+                        self.update_notification_volume_slider(x);
+                    }
+                    PointerEventKind::Motion { .. }
+                        if self.notification_duration_slider_dragging =>
+                    {
+                        self.update_notification_duration_slider(x);
                     }
                     PointerEventKind::Motion { .. } if self.brightness_slider_dragging => {
                         self.update_brightness_slider(x);
@@ -2596,6 +2702,9 @@ impl PointerHandler for VantaShell {
                 self.last_sink_volume_slider_percent = None;
                 self.source_volume_slider_dragging = None;
                 self.last_source_volume_slider_percent = None;
+                self.notification_volume_slider_dragging = false;
+                self.notification_duration_slider_dragging = false;
+                self.save_notification_preferences();
                 self.brightness_slider_dragging = false;
                 self.last_brightness_slider_percent = None;
             }
@@ -2738,6 +2847,8 @@ impl PointerHandler for VantaShell {
                             | render::quick_settings::ControlAction::OpenEthernetDetails
                             | render::quick_settings::ControlAction::OpenBrightness
                             | render::quick_settings::ControlAction::OpenAppearance
+                            | render::quick_settings::ControlAction::OpenNotifications
+                            | render::quick_settings::ControlAction::SetNotificationMode(_)
                             | render::quick_settings::ControlAction::OpenKeyboardBacklight
                             | render::quick_settings::ControlAction::OpenPower
                             | render::quick_settings::ControlAction::BackToControls

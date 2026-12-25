@@ -17,6 +17,15 @@ pub enum ConnectivityPanel {
     Workspaces,
     Brightness,
     Audio,
+    Notifications,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NotificationMode {
+    Sound,
+    #[default]
+    Silent,
+    Vibration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +40,10 @@ pub enum ControlAction {
     OpenBluetoothDetails,
     OpenEthernetDetails,
     OpenAppearance,
+    OpenNotifications,
+    SetNotificationMode(NotificationMode),
+    SetNotificationVolumePercent(u32),
+    SetNotificationDurationMs(u32),
     OpenKeyboardBacklight,
     OpenPower,
     RequestPowerAction(vanta_system::power::PowerAction),
@@ -163,6 +176,9 @@ pub fn draw(
     power_confirmation: Option<vanta_system::power::PowerAction>,
     colors: &Theme,
     expanded: ConnectivityPanel,
+    notification_mode: NotificationMode,
+    notification_volume_percent: u32,
+    notification_duration_ms: u32,
     action_hovered: Option<ControlAction>,
     action_pressed: Option<ControlAction>,
     source_mute_positions: &std::collections::HashMap<String, f32>,
@@ -542,7 +558,10 @@ pub fn draw(
                     11.0,
                 );
             }
-            ConnectivityPanel::None | ConnectivityPanel::Brightness | ConnectivityPanel::Audio => {
+            ConnectivityPanel::None
+            | ConnectivityPanel::Brightness
+            | ConnectivityPanel::Audio
+            | ConnectivityPanel::Notifications => {
                 unreachable!()
             }
         }
@@ -817,6 +836,14 @@ pub fn draw(
         "Appearance",
         ControlAction::OpenAppearance,
     ));
+    tiles.push((
+        194.0,
+        third_row_y,
+        166.0,
+        tile_height,
+        "Notifications",
+        ControlAction::OpenNotifications,
+    ));
 
     for (x, y, tile_width, tile_height, label, action) in tiles {
         let hovered = action_hovered == Some(action.clone());
@@ -875,6 +902,9 @@ pub fn draw(
             power_confirmation,
             colors,
             expanded,
+            notification_mode,
+            notification_volume_percent,
+            notification_duration_ms,
             source_mute_positions,
         );
     }
@@ -966,6 +996,7 @@ fn feature_popup_height(
             }
         }
         ConnectivityPanel::Appearance => 174.0,
+        ConnectivityPanel::Notifications => 344.0,
         ConnectivityPanel::Power => {
             if power_confirmation.is_some() {
                 338.0
@@ -993,6 +1024,9 @@ fn draw_feature_popup(
     power_confirmation: Option<vanta_system::power::PowerAction>,
     colors: &Theme,
     expanded: ConnectivityPanel,
+    notification_mode: NotificationMode,
+    notification_volume_percent: u32,
+    notification_duration_ms: u32,
     source_mute_positions: &std::collections::HashMap<String, f32>,
 ) {
     let popup_x = 20.0;
@@ -1026,6 +1060,7 @@ fn draw_feature_popup(
         ConnectivityPanel::Power => "Power",
         ConnectivityPanel::Brightness => "Brightness",
         ConnectivityPanel::Audio => "Audio",
+        ConnectivityPanel::Notifications => "Notifications",
         ConnectivityPanel::None | ConnectivityPanel::Workspaces => return,
     };
     font.draw_text(
@@ -1390,6 +1425,95 @@ fn draw_feature_popup(
                     );
                 }
             }
+        }
+        ConnectivityPanel::Notifications => {
+            let options = [
+                (32.0, "Sound", NotificationMode::Sound),
+                (136.0, "Silent", NotificationMode::Silent),
+                (240.0, "Vibration", NotificationMode::Vibration),
+            ];
+
+            for (x, label, mode) in options {
+                let selected = notification_mode == mode;
+                canvas.rounded_rect_f(
+                    x,
+                    140.0,
+                    96.0,
+                    40.0,
+                    14.0,
+                    if selected {
+                        colors.quick_active
+                    } else {
+                        colors.quick_card
+                    },
+                );
+                font.draw_text(
+                    canvas,
+                    x + 10.0,
+                    164.0,
+                    label,
+                    if selected {
+                        colors.text
+                    } else {
+                        colors.text_muted
+                    },
+                    10.0,
+                );
+            }
+
+            let status = match notification_mode {
+                NotificationMode::Sound => "Sound alerts enabled.",
+                NotificationMode::Silent => "Visual notification banners only.",
+                NotificationMode::Vibration => "Vibration: haptics backend not available.",
+            };
+
+            font.draw_text(canvas, 36.0, 210.0, status, colors.text, 9.0);
+
+            font.draw_text(
+                canvas,
+                36.0,
+                236.0,
+                &format!("Alert volume  {}%", notification_volume_percent),
+                colors.text,
+                10.0,
+            );
+            crate::widgets::slider::Slider {
+                x: 44.0,
+                y: 246.0,
+                width: 288.0,
+                value: notification_volume_percent,
+                max: 100,
+                accent_color: colors.quick_active,
+                style: crate::widgets::slider::SliderStyle::Standard,
+            }
+            .draw(canvas);
+
+            font.draw_text(
+                canvas,
+                36.0,
+                288.0,
+                &format!("Chime duration  {} ms", notification_duration_ms),
+                colors.text,
+                10.0,
+            );
+            crate::widgets::slider::Slider {
+                x: 44.0,
+                y: 298.0,
+                width: 288.0,
+                value: notification_duration_ms.saturating_sub(200),
+                max: 800,
+                accent_color: colors.quick_active,
+                style: crate::widgets::slider::SliderStyle::Standard,
+            }
+            .draw(canvas);
+            font.draw_text(
+                canvas,
+                36.0,
+                232.0,
+                "Mode applies for this session.",
+                colors.text_muted,
+                8.0,
+            );
         }
         ConnectivityPanel::Appearance => {
             font.draw_text(
@@ -1842,6 +1966,31 @@ pub fn hit_test(
                     }
                 }
             }
+            ConnectivityPanel::Notifications => {
+                if (36.0..340.0).contains(&x) && (234.0..260.0).contains(&y) {
+                    return Some(ControlAction::SetNotificationVolumePercent(
+                        (((x - 44.0) / 288.0) * 100.0).round().clamp(0.0, 100.0) as u32,
+                    ));
+                }
+                if (36.0..340.0).contains(&x) && (286.0..312.0).contains(&y) {
+                    return Some(ControlAction::SetNotificationDurationMs(
+                        (200.0 + ((x - 44.0) / 288.0) * 800.0)
+                            .round()
+                            .clamp(200.0, 1000.0) as u32,
+                    ));
+                }
+                if (32.0..128.0).contains(&x) && (140.0..180.0).contains(&y) {
+                    return Some(ControlAction::SetNotificationMode(NotificationMode::Sound));
+                }
+                if (136.0..232.0).contains(&x) && (140.0..180.0).contains(&y) {
+                    return Some(ControlAction::SetNotificationMode(NotificationMode::Silent));
+                }
+                if (240.0..336.0).contains(&x) && (140.0..180.0).contains(&y) {
+                    return Some(ControlAction::SetNotificationMode(
+                        NotificationMode::Vibration,
+                    ));
+                }
+            }
             ConnectivityPanel::Appearance => {}
             ConnectivityPanel::Power => {
                 use vanta_system::power::{PowerAction, PowerActionCapability};
@@ -1986,8 +2135,13 @@ pub fn hit_test(
         }
     }
 
-    if third_row && left_column {
-        return Some(ControlAction::OpenAppearance);
+    if third_row {
+        if left_column {
+            return Some(ControlAction::OpenAppearance);
+        }
+        if right_column {
+            return Some(ControlAction::OpenNotifications);
+        }
     }
 
     None
