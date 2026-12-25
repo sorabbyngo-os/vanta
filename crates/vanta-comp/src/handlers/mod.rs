@@ -189,6 +189,12 @@ impl WlrLayerShellHandler for Vanta {
                 eprintln!("vanta-comp: failed to clear focus after layer destruction: {error}");
             }
         }
+
+        // Removing a layer changes the visible scene. Schedule a frame
+        // after unmapping and focus restoration on both Winit and DRM.
+        if let Some(sender) = self.native_redraw_sender.as_ref() {
+            let _ = sender.send(());
+        }
     }
 }
 
