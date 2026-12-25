@@ -507,7 +507,7 @@ pub(crate) fn make_system_page() -> SystemPage {
         panel.append(&row);
     }
 
-    let details = Button::with_label("System Details  ›");
+    let details = Button::with_label("About  ›");
     details.set_halign(gtk4::Align::Fill);
     details.set_margin_start(10);
     details.set_margin_end(10);
@@ -524,6 +524,13 @@ pub(crate) fn make_system_page() -> SystemPage {
     });
 
     panel.append(&details);
+
+    let divider = gtk4::Separator::new(Orientation::Horizontal);
+    divider.set_margin_start(12);
+    divider.set_margin_end(12);
+    panel.append(&divider);
+    panel.append(&crate::datetime_page::make_datetime_page());
+
     page.append(&panel);
 
     let (sender, receiver) = mpsc::channel::<SystemInfo>();

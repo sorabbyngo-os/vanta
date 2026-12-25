@@ -1,10 +1,16 @@
+mod bluetooth_page;
+mod datetime_page;
 mod display_page;
 mod ipc;
+mod language_region_page;
+mod mouse_touchpad_page;
 mod network_page;
+mod notifications_page;
 mod overview;
 mod power_page;
 mod sound_page;
 mod system_page;
+mod wellbeing_page;
 mod workspace_page;
 
 use std::time::Duration;
@@ -1265,7 +1271,7 @@ fn build_ui(application: &Application) {
         display_page::make_display_page(&workspace_page.widget);
     let system_page = system_page::make_system_page();
 
-    let pages: [(&str, &str, &str, &[(&str, &str)]); 9] = [
+    let pages: [(&str, &str, &str, &[(&str, &str)]); 12] = [
         (
             "overview",
             "Overview",
@@ -1280,7 +1286,10 @@ fn build_ui(application: &Application) {
                     "Network",
                     "View network connectivity and available interfaces.",
                 ),
-                ("Devices", "Explore connected system devices and storage."),
+                (
+                    "Mouse & Touchpad",
+                    "Configure your mouse, touchpad and gestures.",
+                ),
             ],
         ),
         (
@@ -1352,6 +1361,12 @@ fn build_ui(application: &Application) {
             &[],
         ),
         (
+            "notifications",
+            "Notifications",
+            "Manage notifications and alerts.",
+            &[],
+        ),
+        (
             "power",
             "Power",
             "View power and battery information.",
@@ -1361,18 +1376,27 @@ fn build_ui(application: &Application) {
             ],
         ),
         (
-            "devices",
-            "Devices",
-            "Inspect connected hardware and storage.",
-            &[
-                ("Storage", "Drives, partitions and mounted filesystems."),
-                ("Hardware", "Connected hardware and device information."),
-            ],
+            "mouse-touchpad",
+            "Mouse & Touchpad",
+            "Configure mouse, touchpad and gestures.",
+            &[],
         ),
         (
             "system",
             "System",
             "Hardware specifications and software information.",
+            &[],
+        ),
+        (
+            "language-region",
+            "Language & Region",
+            "Configure system language, regional formats and keyboard layout.",
+            &[],
+        ),
+        (
+            "wellbeing",
+            "Wellbeing",
+            "Manage screen time and healthy break routines.",
             &[],
         ),
     ];
@@ -1381,7 +1405,13 @@ fn build_ui(application: &Application) {
     let mut sound_page_commands = None;
 
     for (id, title, description, cards) in pages {
-        let page = if id == "overview" {
+        let page = if id == "mouse-touchpad" {
+            mouse_touchpad_page::make_mouse_touchpad_page()
+        } else if id == "notifications" {
+            notifications_page::make_notifications_page()
+        } else if id == "wellbeing" {
+            wellbeing_page::make_wellbeing_page()
+        } else if id == "overview" {
             let (page, labels) = make_overview_page();
             overview_labels = labels;
             page
@@ -1397,8 +1427,12 @@ fn build_ui(application: &Application) {
             page
         } else if id == "power" {
             power_page::make_power_page()
+        } else if id == "bluetooth" {
+            bluetooth_page::make_bluetooth_page()
         } else if id == "network" {
             network_page::make_network_page()
+        } else if id == "language-region" {
+            language_region_page::make_language_region_page()
         } else {
             make_page(title, description, cards)
         };

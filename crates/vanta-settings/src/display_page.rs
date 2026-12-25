@@ -79,7 +79,9 @@ fn parse_layout_mode(id: &str) -> Option<LayoutMode> {
     }
 }
 
-pub(crate) fn make_display_page(workspace_controls: &GtkBox) -> (GtkBox, Receiver<Result<String, String>>, Rc<Cell<bool>>) {
+pub(crate) fn make_display_page(
+    workspace_controls: &GtkBox,
+) -> (GtkBox, Receiver<Result<String, String>>, Rc<Cell<bool>>) {
     let page = GtkBox::new(Orientation::Vertical, 10);
     page.set_hexpand(true);
     page.set_vexpand(true);
