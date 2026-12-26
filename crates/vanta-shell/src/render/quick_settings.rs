@@ -1015,7 +1015,7 @@ fn feature_popup_height(
             if power_confirmation.is_some() {
                 338.0
             } else {
-                430.0
+                456.0
             }
         }
         ConnectivityPanel::Audio => {
