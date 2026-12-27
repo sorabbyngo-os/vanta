@@ -1841,9 +1841,10 @@ impl VantaShell {
 
         let buffer_elapsed = render_started.elapsed();
         let draw_started = Instant::now();
+        let primitive_profile;
 
         {
-            let mut frame = render::primitives::Canvas::new(canvas, width, height);
+            let mut frame = render::primitives::Canvas::new_profiled(canvas, width, height);
             frame.clear(0x00000000);
             render::quick_settings::draw(
                 &mut frame,
@@ -1866,6 +1867,7 @@ impl VantaShell {
                 &self.source_mute_values,
                 self.quick_settings_entrance,
             );
+            primitive_profile = frame.take_profile();
         }
 
         let draw_elapsed = draw_started.elapsed();
@@ -1876,6 +1878,15 @@ impl VantaShell {
             draw_elapsed.as_secs_f64() * 1000.0,
             text_calls,
             text_ns as f64 / 1_000_000.0,
+        );
+        eprintln!(
+            "VANTA_PRIMITIVE_PROFILE: fill={} {:.2}ms rounded={} {:.2}ms blit={} {:.2}ms",
+            primitive_profile[0],
+            primitive_profile[1] as f64 / 1_000_000.0,
+            primitive_profile[2],
+            primitive_profile[3] as f64 / 1_000_000.0,
+            primitive_profile[4],
+            primitive_profile[5] as f64 / 1_000_000.0,
         );
 
         let render_elapsed = render_started.elapsed();

@@ -1,7 +1,11 @@
+use std::time::Instant;
+
 pub struct Canvas<'a> {
     pixels: &'a mut [u8],
     width: u32,
     height: u32,
+    profile_enabled: bool,
+    primitive_profile: [u64; 6],
 }
 
 impl<'a> Canvas<'a> {
@@ -10,7 +14,19 @@ impl<'a> Canvas<'a> {
             pixels,
             width,
             height,
+            profile_enabled: false,
+            primitive_profile: [0; 6],
         }
+    }
+
+    pub fn new_profiled(pixels: &'a mut [u8], width: u32, height: u32) -> Self {
+        let mut canvas = Self::new(pixels, width, height);
+        canvas.profile_enabled = true;
+        canvas
+    }
+
+    pub fn take_profile(&mut self) -> [u64; 6] {
+        std::mem::take(&mut self.primitive_profile)
     }
 
     /// Multiplies premultiplied BGRA color and alpha by a uniform opacity.
@@ -281,6 +297,16 @@ impl<'a> Canvas<'a> {
     /// Draw an axis-aligned rectangle with fractional coordinates.
     /// Coverage is calculated per pixel, preserving antialiased edges.
     pub fn fill_rect_f(&mut self, x: f32, y: f32, width: f32, height: f32, color: u32) {
+        if !self.profile_enabled {
+            return self.fill_rect_f_impl(x, y, width, height, color);
+        }
+        let started = Instant::now();
+        self.fill_rect_f_impl(x, y, width, height, color);
+        self.primitive_profile[0] += 1;
+        self.primitive_profile[1] += started.elapsed().as_nanos() as u64;
+    }
+
+    fn fill_rect_f_impl(&mut self, x: f32, y: f32, width: f32, height: f32, color: u32) {
         if !x.is_finite()
             || !y.is_finite()
             || !width.is_finite()
@@ -319,6 +345,24 @@ impl<'a> Canvas<'a> {
     /// Draw a rounded rectangle using fast interior blending and 4x4
     /// coverage sampling only for boundary pixels.
     pub fn rounded_rect_f(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+        color: u32,
+    ) {
+        if !self.profile_enabled {
+            return self.rounded_rect_f_impl(x, y, width, height, radius, color);
+        }
+        let started = Instant::now();
+        self.rounded_rect_f_impl(x, y, width, height, radius, color);
+        self.primitive_profile[2] += 1;
+        self.primitive_profile[3] += started.elapsed().as_nanos() as u64;
+    }
+
+    fn rounded_rect_f_impl(
         &mut self,
         x: f32,
         y: f32,
@@ -459,6 +503,23 @@ impl<'a> Canvas<'a> {
     /// Source and destination use the same pixel representation as
     /// wl_shm ARGB8888 on this renderer.
     pub fn blit_premultiplied(
+        &mut self,
+        source: &[u8],
+        source_width: u32,
+        source_height: u32,
+        x: u32,
+        y: u32,
+    ) {
+        if !self.profile_enabled {
+            return self.blit_premultiplied_impl(source, source_width, source_height, x, y);
+        }
+        let started = Instant::now();
+        self.blit_premultiplied_impl(source, source_width, source_height, x, y);
+        self.primitive_profile[4] += 1;
+        self.primitive_profile[5] += started.elapsed().as_nanos() as u64;
+    }
+
+    fn blit_premultiplied_impl(
         &mut self,
         source: &[u8],
         source_width: u32,
