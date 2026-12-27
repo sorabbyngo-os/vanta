@@ -2872,6 +2872,7 @@ name = "vanta-shell"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "libc",
  "pkg-config",
  "png",
  "resvg",

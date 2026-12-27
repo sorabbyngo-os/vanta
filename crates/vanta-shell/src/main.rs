@@ -260,6 +260,7 @@ fn main() {
         panel_pool,
         dock_pool,
         notification_pool,
+        calendar_pool: None,
         panel_layer: Some(panel_layer),
         dock_layer: Some(dock_layer),
         notification_layer: Some(notification_layer),
@@ -269,6 +270,20 @@ fn main() {
         active_notification: None,
         notification_deadline: None,
         notification_opacity: 0.0,
+        calendar_layer: None,
+        calendar_visible: false,
+        calendar_first_configure: true,
+        calendar_redraw_pending: false,
+        calendar_keyboard_focused: false,
+        calendar_width: 440,
+        calendar_height: 580,
+        calendar_entrance: 0.0,
+        calendar_year: render::calendar::now().map(|d| d.year).unwrap_or(2026),
+        calendar_month: render::calendar::now().map(|d| d.month).unwrap_or(1),
+        calendar_selected_day: render::calendar::now().map(|d| d.day).unwrap_or(1),
+        calendar_notifications: std::collections::VecDeque::new(),
+        calendar_clock_last_check: Instant::now(),
+        calendar_clock_minute: None,
         quick_settings_layer: None,
         quick_settings_visible: false,
         quick_settings_entrance: 1.0,
@@ -392,7 +407,9 @@ fn main() {
         }
 
         shell.tick_animations();
+        shell.refresh_calendar_clock();
         shell.flush_quick_settings_redraw();
+        shell.flush_calendar_redraw();
         shell.flush_application_grid_redraw();
         shell.flush_dock_redraw();
 
@@ -523,6 +540,7 @@ struct VantaShell {
     panel_pool: SlotPool,
     dock_pool: SlotPool,
     notification_pool: SlotPool,
+    calendar_pool: Option<SlotPool>,
 
     panel_layer: Option<LayerSurface>,
     dock_layer: Option<LayerSurface>,
@@ -533,6 +551,20 @@ struct VantaShell {
     active_notification: Option<vanta_notifications::NotificationData>,
     notification_deadline: Option<Instant>,
     notification_opacity: f32,
+    calendar_layer: Option<LayerSurface>,
+    calendar_visible: bool,
+    calendar_first_configure: bool,
+    calendar_redraw_pending: bool,
+    calendar_keyboard_focused: bool,
+    calendar_width: u32,
+    calendar_height: u32,
+    calendar_entrance: f32,
+    calendar_year: i32,
+    calendar_month: u32,
+    calendar_selected_day: u32,
+    calendar_notifications: std::collections::VecDeque<vanta_notifications::NotificationData>,
+    calendar_clock_last_check: Instant,
+    calendar_clock_minute: Option<(i32, u32, u32, u32, u32, u32)>,
     quick_settings_layer: Option<LayerSurface>,
     quick_settings_visible: bool,
     quick_settings_entrance: f32,
@@ -826,6 +858,12 @@ impl VantaShell {
                     notification.id, notification.app_name, notification.summary
                 );
 
+                self.calendar_notifications.push_front(notification.clone());
+                self.calendar_notifications.truncate(25);
+                if self.calendar_visible {
+                    self.request_calendar_redraw();
+                }
+
                 let now = Instant::now();
                 self.active_notification = Some(notification);
                 self.notification_deadline = Some(now + Duration::from_secs(5));
@@ -914,6 +952,10 @@ impl VantaShell {
                 animation::AnimationId::QuickSettingsEntrance => {
                     self.quick_settings_entrance = update.value;
                     redraw_quick_settings = true;
+                }
+                animation::AnimationId::CalendarEntrance => {
+                    self.calendar_entrance = update.value;
+                    self.request_calendar_redraw();
                 }
                 animation::AnimationId::SourceMute(source_name) => {
                     redraw_quick_settings = true;
@@ -1241,6 +1283,8 @@ impl VantaShell {
                 self.workspace_count,
                 self.active_workspace,
                 self.controls_hovered,
+                false,
+                &render::calendar::date_label(),
                 &self.theme,
             );
         }
@@ -1554,6 +1598,162 @@ impl VantaShell {
         self.quick_settings_action_hovered = None;
         self.quick_settings_action_pressed = None;
         self.quick_settings_pointer_down = false;
+    }
+
+    fn refresh_calendar_clock(&mut self) {
+        if self.calendar_clock_last_check.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.calendar_clock_last_check = Instant::now();
+
+        let Some(date) = render::calendar::now() else {
+            return;
+        };
+
+        let current = (
+            date.year,
+            date.month,
+            date.day,
+            date.hour,
+            date.minute,
+            date.second,
+        );
+        if self.calendar_clock_minute == Some(current) {
+            return;
+        }
+
+        self.calendar_clock_minute = Some(current);
+
+        if self.calendar_visible {
+            self.request_calendar_redraw();
+        }
+
+        // Refresh the collapsed date and clock whenever the second changes.
+        self.draw_panel();
+    }
+
+    fn open_calendar(&mut self, qh: &QueueHandle<Self>) {
+        if self.calendar_visible {
+            return;
+        }
+
+        if let Some(date) = render::calendar::now() {
+            self.calendar_year = date.year;
+            self.calendar_month = date.month;
+            self.calendar_selected_day = date.day;
+        }
+
+        let now = Instant::now();
+        self.calendar_entrance = self.animation_manager.retarget(
+            animation::AnimationId::CalendarEntrance,
+            0.0,
+            1.0,
+            now,
+            Duration::from_millis(360),
+            animation::Easing::EaseOutCubic,
+        );
+
+        let surface = self.compositor.create_surface(qh);
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("vanta-calendar"),
+            None,
+        );
+        layer.set_anchor(Anchor::TOP);
+        layer.set_margin((BAR_H + 8) as i32, 0, 0, 0);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.set_size(self.calendar_width, self.calendar_height);
+        layer.commit();
+
+        let pool_size = self.calendar_width as usize * self.calendar_height as usize * 4;
+        self.calendar_pool = Some(SlotPool::new(pool_size, &self.shm).expect("calendar shm pool"));
+        self.calendar_first_configure = true;
+        self.calendar_redraw_pending = false;
+        self.calendar_layer = Some(layer);
+        self.calendar_visible = true;
+    }
+
+    fn close_calendar(&mut self) {
+        if !self.calendar_visible {
+            return;
+        }
+        self.animation_manager
+            .cancel(&animation::AnimationId::CalendarEntrance, Instant::now());
+        self.calendar_layer = None;
+        self.calendar_visible = false;
+        self.calendar_first_configure = true;
+        self.calendar_redraw_pending = false;
+        self.calendar_keyboard_focused = false;
+        self.calendar_entrance = 0.0;
+        self.calendar_pool = None;
+    }
+
+    fn request_calendar_redraw(&mut self) {
+        if self.calendar_visible {
+            self.calendar_redraw_pending = true;
+        }
+    }
+
+    fn flush_calendar_redraw(&mut self) {
+        if self.calendar_first_configure || !self.calendar_redraw_pending {
+            return;
+        }
+        self.calendar_redraw_pending = false;
+        self.draw_calendar();
+    }
+
+    fn draw_calendar(&mut self) {
+        if self.calendar_first_configure {
+            return;
+        }
+        let Some(layer) = self.calendar_layer.as_ref() else {
+            return;
+        };
+        let Some(pool) = self.calendar_pool.as_mut() else {
+            return;
+        };
+        let Some(date) = render::calendar::now() else {
+            return;
+        };
+
+        let width = self.calendar_width;
+        let height = self.calendar_height;
+        let stride = width as i32 * 4;
+        let (buffer, canvas) = pool
+            .create_buffer(
+                width as i32,
+                height as i32,
+                stride,
+                wl_shm::Format::Argb8888,
+            )
+            .expect("calendar shm buffer");
+
+        {
+            let mut frame = render::primitives::Canvas::new(canvas, width, height);
+            frame.clear(0x00000000);
+            let notifications: Vec<_> = self.calendar_notifications.iter().cloned().collect();
+            render::calendar::draw(
+                &mut frame,
+                &self.font_renderer,
+                width,
+                height,
+                date,
+                self.calendar_year,
+                self.calendar_month,
+                self.calendar_selected_day,
+                self.calendar_entrance,
+                &notifications,
+                &self.theme,
+            );
+        }
+
+        let surface = layer.wl_surface();
+        surface.damage_buffer(0, 0, width as i32, height as i32);
+        buffer.attach_to(surface).unwrap();
+        layer.commit();
     }
 
     fn start_source_mute_animation(&mut self, source_name: &str, muted: bool) {
@@ -2081,6 +2281,12 @@ impl CompositorHandler for VantaShell {
         {
             let _ = self.draw_dock(false);
         } else if self
+            .calendar_layer
+            .as_ref()
+            .is_some_and(|layer| surface == layer.wl_surface())
+        {
+            self.request_calendar_redraw();
+        } else if self
             .quick_settings_layer
             .as_ref()
             .is_some_and(|layer| surface == layer.wl_surface())
@@ -2214,6 +2420,10 @@ impl KeyboardHandler for VantaShell {
             .application_grid_layer
             .as_ref()
             .is_some_and(|layer| surface == layer.wl_surface());
+        self.calendar_keyboard_focused = self
+            .calendar_layer
+            .as_ref()
+            .is_some_and(|layer| surface == layer.wl_surface());
         eprintln!(
             "VANTA_INPUT: keyboard enter; launcher_surface_match={}, layer_present={}",
             self.application_grid_keyboard_focused,
@@ -2236,6 +2446,13 @@ impl KeyboardHandler for VantaShell {
         {
             self.application_grid_keyboard_focused = false;
         }
+        if self
+            .calendar_layer
+            .as_ref()
+            .is_some_and(|layer| surface == layer.wl_surface())
+        {
+            self.calendar_keyboard_focused = false;
+        }
         eprintln!("VANTA_INPUT: keyboard focus left shell surface");
     }
 
@@ -2247,6 +2464,38 @@ impl KeyboardHandler for VantaShell {
         _: u32,
         event: smithay_client_toolkit::seat::keyboard::KeyEvent,
     ) {
+        use smithay_client_toolkit::seat::keyboard::Keysym;
+
+        if self.calendar_keyboard_focused && self.calendar_visible {
+            match event.keysym {
+                Keysym::Escape => self.close_calendar(),
+                Keysym::Left | Keysym::Right => {
+                    let direction = if event.keysym == Keysym::Left { -1 } else { 1 };
+                    let month = self.calendar_month as i32 + direction;
+
+                    if month < 1 {
+                        self.calendar_month = 12;
+                        self.calendar_year -= 1;
+                    } else if month > 12 {
+                        self.calendar_month = 1;
+                        self.calendar_year += 1;
+                    } else {
+                        self.calendar_month = month as u32;
+                    }
+
+                    self.calendar_selected_day =
+                        self.calendar_selected_day
+                            .min(render::calendar::days_in_month(
+                                self.calendar_year,
+                                self.calendar_month,
+                            ));
+                    self.request_calendar_redraw();
+                }
+                _ => {}
+            }
+            return;
+        }
+
         eprintln!(
             "VANTA_INPUT: key event; keysym={:?}, utf8={:?}, launcher_focus={}, layer_present={}",
             event.keysym,
@@ -2259,8 +2508,6 @@ impl KeyboardHandler for VantaShell {
             eprintln!("VANTA_INPUT: key event ignored by launcher focus guard");
             return;
         }
-
-        use smithay_client_toolkit::seat::keyboard::Keysym;
 
         let count = self.filtered_applications().len().min(16);
         let columns = 4usize;
@@ -2486,6 +2733,11 @@ impl PointerHandler for VantaShell {
 
             let is_quick_settings_surface = self
                 .quick_settings_layer
+                .as_ref()
+                .is_some_and(|layer| &event.surface == layer.wl_surface());
+
+            let is_calendar_surface = self
+                .calendar_layer
                 .as_ref()
                 .is_some_and(|layer| &event.surface == layer.wl_surface());
 
@@ -2728,6 +2980,67 @@ impl PointerHandler for VantaShell {
                 continue;
             }
 
+            // Calendar overlay: month navigation and day selection.
+            if is_calendar_surface {
+                eprintln!(
+                    "VANTA_CALENDAR_CLICK: x={x:.1} y={y:.1} month={} year={} hit={:?}",
+                    self.calendar_month,
+                    self.calendar_year,
+                    render::calendar::month_hit_test(x, y)
+                );
+
+                if let Some(direction) = render::calendar::month_hit_test(x, y) {
+                    let month = self.calendar_month as i32 + direction;
+                    if month < 1 {
+                        self.calendar_month = 12;
+                        self.calendar_year -= 1;
+                    } else if month > 12 {
+                        self.calendar_month = 1;
+                        self.calendar_year += 1;
+                    } else {
+                        self.calendar_month = month as u32;
+                    }
+
+                    self.calendar_selected_day =
+                        self.calendar_selected_day
+                            .min(render::calendar::days_in_month(
+                                self.calendar_year,
+                                self.calendar_month,
+                            ));
+                    self.request_calendar_redraw();
+                } else if let Some(day) =
+                    render::calendar::day_hit_test(x, y, self.calendar_year, self.calendar_month)
+                {
+                    self.calendar_selected_day = day;
+                    self.request_calendar_redraw();
+                }
+                continue;
+            }
+
+            let panel_surface = self
+                .panel_layer
+                .as_ref()
+                .is_some_and(|layer| &event.surface == layer.wl_surface());
+
+            let date_label = render::calendar::date_label();
+            let date_clicked = panel_surface
+                && render::panel::date_hit_test(
+                    self.panel_width,
+                    self.panel_height,
+                    &self.font_renderer,
+                    &date_label,
+                    x,
+                    y,
+                );
+
+            // Dismiss on outside click, while preserving the underlying click.
+            if self.calendar_visible {
+                self.close_calendar();
+                if date_clicked {
+                    continue;
+                }
+            }
+
             // Application grid overlay.
             if self
                 .application_grid_layer
@@ -2838,11 +3151,12 @@ impl PointerHandler for VantaShell {
             }
 
             // Panel Controls button.
-            if self
-                .panel_layer
-                .as_ref()
-                .is_some_and(|layer| &event.surface == layer.wl_surface())
-            {
+            if panel_surface {
+                if date_clicked {
+                    self.open_calendar(qh);
+                    continue;
+                }
+
                 if render::panel::quick_settings_hit_test(self.panel_width, self.panel_height, x, y)
                 {
                     if self.quick_settings_visible {
@@ -2957,6 +3271,13 @@ impl LayerShellHandler for VantaShell {
         {
             self.notification_layer = None;
             eprintln!("vanta-shell: notification surface closed");
+        } else if self
+            .calendar_layer
+            .as_ref()
+            .is_some_and(|current| current == layer)
+        {
+            self.close_calendar();
+            eprintln!("vanta-shell: calendar surface closed");
         } else if self
             .quick_settings_layer
             .as_ref()
@@ -3079,6 +3400,29 @@ impl LayerShellHandler for VantaShell {
             if self.notification_first_configure || size_changed {
                 self.notification_first_configure = false;
                 self.draw_notification_banner();
+            }
+        } else if self
+            .calendar_layer
+            .as_ref()
+            .is_some_and(|current| current == layer)
+        {
+            let old_size = (self.calendar_width, self.calendar_height);
+            self.calendar_width = NonZeroU32::new(suggested_width)
+                .map(NonZeroU32::get)
+                .unwrap_or(old_size.0);
+            self.calendar_height = NonZeroU32::new(suggested_height)
+                .map(NonZeroU32::get)
+                .unwrap_or(old_size.1);
+            let size_changed = old_size != (self.calendar_width, self.calendar_height);
+            if size_changed {
+                if let Some(pool) = self.calendar_pool.as_mut() {
+                    pool.resize(self.calendar_width as usize * self.calendar_height as usize * 4)
+                        .expect("resize calendar shm pool");
+                }
+            }
+            if self.calendar_first_configure || size_changed {
+                self.calendar_first_configure = false;
+                self.request_calendar_redraw();
             }
         } else if self
             .quick_settings_layer

@@ -1,4 +1,5 @@
 pub mod app_grid;
+pub mod calendar;
 pub mod dock;
 pub mod font;
 pub mod icon_cache;

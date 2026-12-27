@@ -7,6 +7,7 @@ use super::{Easing, Tween};
 pub enum AnimationId {
     NotificationOpacity,
     QuickSettingsEntrance,
+    CalendarEntrance,
     SourceMute(String),
 }
 

@@ -8,6 +8,8 @@ pub fn draw(
     workspace_count: u32,
     active_workspace: u32,
     controls_hovered: bool,
+    date_hovered: bool,
+    date_label: &str,
     colors: &Theme,
 ) {
     if width == 0 || height == 0 {
@@ -95,6 +97,32 @@ pub fn draw(
         );
     }
 
+    // Centered compact date and live clock trigger.
+    let (date_x, date_y, date_width, date_height) = date_bounds(width, height, font, date_label);
+    if date_width > 0.0 {
+        canvas.rounded_rect_f(
+            date_x,
+            date_y,
+            date_width,
+            date_height,
+            10.0,
+            if date_hovered {
+                colors.panel_accent
+            } else {
+                colors.glass_surface
+            },
+        );
+        let date_text_width = font.text_width(date_label, 17.5);
+        font.draw_text(
+            canvas,
+            date_x + (date_width - date_text_width) * 0.5,
+            date_y + 20.0,
+            date_label,
+            colors.text,
+            17.5,
+        );
+    }
+
     // Dedicated Quick Settings entry.
     canvas.rounded_rect_f(
         quick_x,
@@ -133,6 +161,45 @@ pub fn quick_settings_bounds(width: u32, height: u32) -> (f32, f32, f32, f32) {
 pub fn quick_settings_hit_test(width: u32, height: u32, x: f64, y: f64) -> bool {
     let (left, top, button_width, button_height) = quick_settings_bounds(width, height);
     x >= left as f64
+        && x < (left + button_width) as f64
+        && y >= top as f64
+        && y < (top + button_height) as f64
+}
+
+/// Centered date-trigger geometry, shared by rendering and pointer hit-testing.
+pub fn date_bounds(
+    width: u32,
+    height: u32,
+    font: &FontRenderer,
+    label: &str,
+) -> (f32, f32, f32, f32) {
+    let (quick_x, _, _, _) = quick_settings_bounds(width, height);
+    let label_width = font.text_width(label, 17.5);
+    let button_width = (label_width + 28.0).min(width as f32);
+    let x = (width as f32 - button_width) * 0.5;
+    let y = ((height as f32 - 30.0) * 0.5).max(0.0);
+
+    // Hide the date trigger rather than overlap either side's controls.
+    let left_clear = x >= 12.0 + 150.0;
+    let right_clear = x + button_width <= quick_x - 12.0;
+    if left_clear && right_clear {
+        (x, y, button_width, 30.0_f32.min(height as f32))
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+pub fn date_hit_test(
+    width: u32,
+    height: u32,
+    font: &FontRenderer,
+    label: &str,
+    x: f64,
+    y: f64,
+) -> bool {
+    let (left, top, button_width, button_height) = date_bounds(width, height, font, label);
+    button_width > 0.0
+        && x >= left as f64
         && x < (left + button_width) as f64
         && y >= top as f64
         && y < (top + button_height) as f64
