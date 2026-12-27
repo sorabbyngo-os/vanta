@@ -206,7 +206,13 @@ pub fn init_winit(
                     }
                 }
                 WinitEvent::Redraw => {
-                    let motion_active = state.advance_motion();
+                    let lock_blanking = state.session_lock_controller.phase()
+                        != crate::handlers::session_lock::SessionLockPhase::Unlocked;
+                    let motion_active = if lock_blanking {
+                        false
+                    } else {
+                        state.advance_motion()
+                    };
 
                     let size = backend.window_size();
                     let damage = Rectangle::from_size(size);
@@ -659,14 +665,23 @@ pub fn init_winit(
                             }
                         }
 
-                        // Compose renderer-created elements in front-to-back order.
-                        let elements = crate::scene::compose_front_to_back(
-                            custom_elements,
-                            space_elements,
-                            wallpaper_element,
-                        );
+                        // Never expose desktop content while a session lock is active.
+                        // Winit has no presentation acknowledgement here, so this
+                        // renderer must not advance the native blank-frame barrier.
+                        let elements = if lock_blanking {
+                            Vec::new()
+                        } else {
+                            // Compose renderer-created elements in front-to-back order.
+                            crate::scene::compose_front_to_back(
+                                custom_elements,
+                                space_elements,
+                                wallpaper_element,
+                            )
+                        };
 
-                        let clear_color = if state.overview_open {
+                        let clear_color = if lock_blanking {
+                            [0.0, 0.0, 0.0, 1.0]
+                        } else if state.overview_open {
                             [0.035, 0.052, 0.078, 1.0]
                         } else {
                             [0.05, 0.06, 0.09, 1.0]
@@ -692,26 +707,29 @@ pub fn init_winit(
                         first_frame_logged = true;
                     }
 
-                    if state.overview_open {
-                        for (id, window) in &state.windows {
-                            if !state.minimized_windows.contains_key(id) && window.alive() {
+                    // Do not deliver application frame callbacks while blanking.
+                    if !lock_blanking {
+                        if state.overview_open {
+                            for (id, window) in &state.windows {
+                                if !state.minimized_windows.contains_key(id) && window.alive() {
+                                    window.send_frame(
+                                        &output,
+                                        state.start_time.elapsed(),
+                                        Some(Duration::ZERO),
+                                        |_, _| Some(output.clone()),
+                                    );
+                                }
+                            }
+                        } else {
+                            state.space.elements().for_each(|window| {
                                 window.send_frame(
                                     &output,
                                     state.start_time.elapsed(),
                                     Some(Duration::ZERO),
                                     |_, _| Some(output.clone()),
-                                );
-                            }
+                                )
+                            });
                         }
-                    } else {
-                        state.space.elements().for_each(|window| {
-                            window.send_frame(
-                                &output,
-                                state.start_time.elapsed(),
-                                Some(Duration::ZERO),
-                                |_, _| Some(output.clone()),
-                            )
-                        });
                     }
 
                     state.space.refresh();

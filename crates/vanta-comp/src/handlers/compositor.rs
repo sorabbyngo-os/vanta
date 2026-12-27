@@ -72,7 +72,10 @@ impl CompositorHandler for Vanta {
             }
 
             // Apply focus after the output iteration releases its immutable borrow.
-            if let Some(target) = exclusive_focus {
+            if let Some(target) = exclusive_focus.filter(|_| {
+                self.session_lock_controller.phase()
+                    == crate::handlers::session_lock::SessionLockPhase::Unlocked
+            }) {
                 let current = self
                     .seat
                     .get_keyboard()

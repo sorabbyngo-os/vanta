@@ -6,7 +6,7 @@ use smithay::{
         PointerMotionEvent, TouchEvent,
     },
     input::{
-        keyboard::{keysyms, FilterResult},
+        keyboard::{keysyms, FilterResult, KeyboardSource},
         pointer::{AxisFrame, ButtonEvent, Focus, MotionEvent, RelativeMotionEvent},
         touch::{DownEvent as TouchDown, MotionEvent as TouchMotion, UpEvent as TouchUp},
     },
@@ -51,7 +51,120 @@ impl Vanta {
         }
     }
 
+    fn process_locked_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        match event {
+            InputEvent::Keyboard { event, .. } => {
+                let Some(keyboard) = self.seat.get_keyboard() else {
+                    return;
+                };
+
+                keyboard.input::<(), _>(
+                    self,
+                    event.key_code(),
+                    event.state(),
+                    SERIAL_COUNTER.next_serial(),
+                    Event::time(&event),
+                    |_, _, _| FilterResult::Intercept(()),
+                );
+            }
+
+            InputEvent::PointerMotion { event, .. } => {
+                let Some(output) = self.space.outputs().next() else {
+                    return;
+                };
+                let Some(geometry) = self.space.output_geometry(output) else {
+                    return;
+                };
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
+
+                let current = pointer.current_location();
+                let max_x = (geometry.loc.x + geometry.size.w - 1) as f64;
+                let max_y = (geometry.loc.y + geometry.size.h - 1) as f64;
+                let delta = event.delta();
+                let position: Point<f64, Logical> = (
+                    (current.x + delta.x).clamp(geometry.loc.x as f64, max_x),
+                    (current.y + delta.y).clamp(geometry.loc.y as f64, max_y),
+                )
+                    .into();
+
+                let serial = SERIAL_COUNTER.next_serial();
+                pointer.motion(
+                    self,
+                    None,
+                    &MotionEvent {
+                        location: position,
+                        serial,
+                        time: event.time(),
+                    },
+                );
+                pointer.relative_motion(
+                    self,
+                    None,
+                    &RelativeMotionEvent {
+                        delta,
+                        delta_unaccel: event.delta_unaccel(),
+                        time: event.time(),
+                    },
+                );
+                pointer.frame(self);
+            }
+
+            InputEvent::PointerMotionAbsolute { event, .. } => {
+                let Some(output) = self.space.outputs().next() else {
+                    return;
+                };
+                let Some(geometry) = self.space.output_geometry(output) else {
+                    return;
+                };
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
+
+                let position = event.position_transformed(geometry.size) + geometry.loc.to_f64();
+
+                pointer.motion(
+                    self,
+                    None,
+                    &MotionEvent {
+                        location: position,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: event.time(),
+                    },
+                );
+                pointer.frame(self);
+            }
+
+            InputEvent::PointerButton { event, .. } => {
+                if let Some(pointer) = self.seat.get_pointer() {
+                    pointer.button(
+                        self,
+                        &ButtonEvent {
+                            button: event.button_code(),
+                            state: event.state(),
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time(),
+                        },
+                    );
+                    pointer.frame(self);
+                }
+            }
+
+            // Scroll, gestures, and touch are deliberately not dispatched
+            // while locked. In particular, no touch sequence reaches clients.
+            _ => {}
+        }
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        if self.session_lock_controller.phase()
+            != crate::handlers::session_lock::SessionLockPhase::Unlocked
+        {
+            self.process_locked_input_event(event);
+            return;
+        }
+
         match event {
             InputEvent::Keyboard { event, .. } => {
                 let Some(keyboard) = self.seat.get_keyboard() else {

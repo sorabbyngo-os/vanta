@@ -1,9 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
-    sync::Arc,
+    os::fd::AsRawFd,
+    sync::{Arc, Mutex},
 };
 
+use crate::handlers::SessionLockController;
 use crate::layout::SnapTarget;
 use crate::layout_engine::SplitTree;
 use vanta_app_platform::{
@@ -29,9 +31,9 @@ use smithay::{
     reexports::{
         calloop::{channel, generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
         wayland_server::{
-            backend::{ClientData, ClientId, DisconnectReason},
+            backend::{ClientData, ClientId, DisconnectReason, ObjectId},
             protocol::wl_surface::WlSurface,
-            Display, DisplayHandle,
+            Display, DisplayHandle, Resource,
         },
     },
     utils::{IsAlive, Logical, Point, Rectangle, Serial, Size, SERIAL_COUNTER},
@@ -40,6 +42,7 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufState},
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
+        session_lock::{LockSurface, SessionLockManagerState, SessionLocker},
         shell::wlr_layer::{Layer, WlrLayerShellState},
         shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
         shm::ShmState,
@@ -335,6 +338,13 @@ pub struct Vanta {
     pub(crate) motion_last_tick: std::time::Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
+    pub(crate) session_lock_authorization: Arc<Mutex<Option<(i32, u32)>>>,
+    pub(crate) session_lock_state: SessionLockManagerState,
+    pub(crate) session_lock_controller: SessionLockController,
+    pub(crate) pending_session_locker: Option<SessionLocker>,
+    pub(crate) session_lock_resource_id: Option<ObjectId>,
+    pub(crate) session_lock_surfaces: HashMap<Output, LockSurface>,
+    pub(crate) session_lock_restore_window: Option<u64>,
 
     pub space: Space<Window>,
     pub(crate) output: Option<Output>,
@@ -406,6 +416,14 @@ impl Vanta {
         let motion_last_tick = start_time;
 
         let dh = display.handle();
+        let session_lock_authorization = Arc::new(Mutex::new(None));
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |client| {
+            client
+                .get_data::<ClientState>()
+                .is_some_and(|data| data.session_lock_authorized)
+        });
+
+        let session_lock_controller = SessionLockController::default();
 
         // Here we initialize implementations of some wayland protocols
         // Some of them require us to implement traits on the Vanta state,
@@ -485,7 +503,11 @@ impl Vanta {
         let window_ids = WindowIdAllocator::default();
 
         // Setup a wayland socket that will be used to accept clients
-        let socket_name = Self::init_wayland_listener(display, event_loop);
+        let socket_name = Self::init_wayland_listener(
+            display,
+            event_loop,
+            Arc::clone(&session_lock_authorization),
+        );
 
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
@@ -497,6 +519,13 @@ impl Vanta {
             start_time,
             motion_last_tick,
             display_handle: dh,
+            session_lock_authorization,
+            session_lock_state,
+            session_lock_controller,
+            pending_session_locker: None,
+            session_lock_resource_id: None,
+            session_lock_surfaces: HashMap::new(),
+            session_lock_restore_window: None,
             instance_manager,
             application_catalog,
 
@@ -581,6 +610,7 @@ impl Vanta {
     fn init_wayland_listener(
         display: Display<Vanta>,
         event_loop: &mut EventLoop<Self>,
+        session_lock_authorization: Arc<Mutex<Option<(i32, u32)>>>,
     ) -> OsString {
         // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
         let listening_socket = ListeningSocketSource::new_auto().unwrap();
@@ -590,15 +620,34 @@ impl Vanta {
         let socket_name = listening_socket.socket_name().to_os_string();
 
         let loop_handle = event_loop.handle();
+        let peer_authorization = Arc::clone(&session_lock_authorization);
 
         loop_handle
             .insert_source(listening_socket, move |client_stream, _, state| {
-                // Inside the callback, you should insert the client into the display.
-                //
-                // You may also associate some data with the client when inserting the client.
+                let session_lock_authorized =
+                    unix_peer_credentials(&client_stream).is_some_and(|(pid, uid)| {
+                        peer_authorization
+                            .lock()
+                            .map(|trusted| {
+                                trusted.as_ref().is_some_and(|(trusted_pid, trusted_uid)| {
+                                    *trusted_pid == pid && *trusted_uid == uid
+                                })
+                            })
+                            .unwrap_or(false)
+                    });
+
+                let client_state = ClientState {
+                    session_lock_authorized,
+                    ..ClientState::default()
+                };
+
+                if session_lock_authorized {
+                    eprintln!("vanta-comp: authorized shell Wayland connection for session lock");
+                }
+
                 state
                     .display_handle
-                    .insert_client(client_stream, Arc::new(ClientState::default()))
+                    .insert_client(client_stream, Arc::new(client_state))
                     .unwrap();
             })
             .expect("Failed to init the wayland event source.");
@@ -860,6 +909,12 @@ impl Vanta {
 
     /// Focus a window while preserving the serial supplied by the input event.
     pub fn focus_window_with_serial(&mut self, id: u64, serial: Serial) -> Result<(), String> {
+        if self.session_lock_controller.phase()
+            != crate::handlers::session_lock::SessionLockPhase::Unlocked
+        {
+            return Err("Application focus is inhibited while the session is locked".to_string());
+        }
+
         let window = self
             .windows
             .get(&id)
@@ -2009,11 +2064,35 @@ mod window_id_tests {
     }
 }
 
+/// Read kernel-authenticated credentials from a connected local Wayland socket.
+fn unix_peer_credentials(stream: &std::os::unix::net::UnixStream) -> Option<(i32, u32)> {
+    let mut credentials = std::mem::MaybeUninit::<libc::ucred>::zeroed();
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            credentials.as_mut_ptr().cast(),
+            &mut length,
+        )
+    };
+
+    if result != 0 || length as usize != std::mem::size_of::<libc::ucred>() {
+        return None;
+    }
+
+    let credentials = unsafe { credentials.assume_init() };
+    Some((credentials.pid, credentials.uid))
+}
+
 /// Data associated with a wayland client that connects to Vanta.
 /// One instance of this type per client.
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    pub session_lock_authorized: bool,
 }
 
 impl ClientData for ClientState {

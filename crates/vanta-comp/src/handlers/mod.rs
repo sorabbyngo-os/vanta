@@ -1,4 +1,6 @@
 mod compositor;
+pub(crate) mod session_lock;
+pub(crate) use session_lock::SessionLockController;
 mod xdg_shell;
 
 use crate::Vanta;
@@ -164,7 +166,10 @@ impl WlrLayerShellHandler for Vanta {
         }
 
         // Restore application focus only when this layer actually owned it.
-        if owned_keyboard_focus {
+        if owned_keyboard_focus
+            && self.session_lock_controller.phase()
+                == crate::handlers::session_lock::SessionLockPhase::Unlocked
+        {
             let fallback_id = self.space.elements().rev().find_map(|candidate| {
                 self.windows.iter().find_map(|(&candidate_id, registered)| {
                     (registered == candidate

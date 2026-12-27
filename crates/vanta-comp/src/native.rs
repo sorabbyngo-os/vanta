@@ -398,6 +398,10 @@ fn sync_native_output(
 
     if candidates.is_empty() {
         state.relayout_windows();
+        let current_outputs: Vec<Output> = state.space.outputs().cloned().collect();
+        state
+            .session_lock_controller
+            .reconcile_outputs(current_outputs);
         info!("No active native DRM outputs are currently available");
         return;
     }
@@ -555,10 +559,34 @@ fn sync_native_output(
     state.output = first_output;
     state.relayout_windows();
 
+    let current_outputs: Vec<Output> = state.space.outputs().cloned().collect();
+    state
+        .session_lock_controller
+        .reconcile_outputs(current_outputs);
+
     info!(
         initialized,
         "Native multi-monitor output synchronization complete"
     );
+}
+
+fn fail_lock_render_if_active(
+    state: &mut Vanta,
+    node: DrmNode,
+    crtc: crtc::Handle,
+    reason: &'static str,
+) {
+    if state.session_lock_controller.phase()
+        != crate::handlers::session_lock::SessionLockPhase::Unlocked
+    {
+        state.session_lock_controller.fail_closed();
+        error!(
+            ?node,
+            ?crtc,
+            reason,
+            "Native output failed during session-lock rendering"
+        );
+    }
 }
 
 fn render_native_scene(
@@ -577,26 +605,76 @@ fn render_native_scene(
         .and_then(|device| device.outputs.iter().find(|item| item.crtc == crtc))
         .and_then(|native_output| native_output.output.clone())
     else {
+        fail_lock_render_if_active(
+            state,
+            node,
+            crtc,
+            "Output disappeared during lock transition",
+        );
         return;
     };
     let Some(output_geometry) = state.space.output_geometry(&output) else {
+        fail_lock_render_if_active(
+            state,
+            node,
+            crtc,
+            "Output geometry unavailable during lock transition",
+        );
         return;
     };
 
     let scale = output.current_scale().fractional_scale();
+    let force_blank_update = state.session_lock_controller.needs_blank_frame(&output);
 
     let Some(device) = devices.get_mut(&node) else {
+        fail_lock_render_if_active(
+            state,
+            node,
+            crtc,
+            "DRM device unavailable during lock transition",
+        );
         return;
     };
     let Some(renderer) = device.renderer.as_mut() else {
+        fail_lock_render_if_active(
+            state,
+            node,
+            crtc,
+            "DRM renderer unavailable during lock transition",
+        );
         return;
     };
     let Some(native_output) = device.outputs.iter_mut().find(|item| item.crtc == crtc) else {
+        fail_lock_render_if_active(
+            state,
+            node,
+            crtc,
+            "DRM output unavailable during lock transition",
+        );
         return;
     };
     let Some(compositor) = native_output.compositor.as_mut() else {
+        fail_lock_render_if_active(
+            state,
+            node,
+            crtc,
+            "DRM compositor unavailable during lock transition",
+        );
         return;
     };
+
+    if force_blank_update {
+        if let Err(err) = compositor.reset_state() {
+            state.session_lock_controller.fail_closed();
+            error!(
+                ?node,
+                ?crtc,
+                ?err,
+                "Failed to force full native blank frame update"
+            );
+            return;
+        }
+    }
 
     let mut overlay_elements = Vec::<NativeSceneElements>::with_capacity(8);
     let mut desktop_elements = Vec::<NativeSceneElements>::with_capacity(32);
@@ -977,10 +1055,19 @@ fn render_native_scene(
         }
     }
 
-    let elements =
-        crate::scene::compose_front_to_back(overlay_elements, desktop_elements, wallpaper_element);
+    let lock_blanking = state.session_lock_controller.phase()
+        != crate::handlers::session_lock::SessionLockPhase::Unlocked;
 
-    let clear_color = if state.overview_open {
+    let elements = if lock_blanking {
+        Vec::new()
+    } else {
+        crate::scene::compose_front_to_back(overlay_elements, desktop_elements, wallpaper_element)
+    };
+
+    // An opaque black frame is used throughout every non-unlocked lock phase.
+    let clear_color = if lock_blanking {
+        [0.0, 0.0, 0.0, 1.0]
+    } else if state.overview_open {
         [0.035, 0.052, 0.078, 1.0]
     } else {
         [0.05, 0.06, 0.09, 1.0]
@@ -994,12 +1081,21 @@ fn render_native_scene(
     ) {
         Ok(result) => result,
         Err(err) => {
+            fail_lock_render_if_active(state, node, crtc, "Native frame rendering failed");
             warn!(?node, ?crtc, ?err, "Failed to render native desktop scene");
             return;
         }
     };
 
     if frame_result.is_empty {
+        if force_blank_update {
+            fail_lock_render_if_active(
+                state,
+                node,
+                crtc,
+                "Forced blank frame unexpectedly produced no update",
+            );
+        }
         return;
     }
 
@@ -1009,6 +1105,7 @@ fn render_native_scene(
     };
 
     if let Err(err) = sync_result {
+        fail_lock_render_if_active(state, node, crtc, "Native frame synchronization failed");
         warn!(
             ?node,
             ?crtc,
@@ -1021,8 +1118,12 @@ fn render_native_scene(
     drop(frame_result);
 
     if let Err(err) = compositor.queue_frame(()) {
+        fail_lock_render_if_active(state, node, crtc, "Native frame queueing failed");
         warn!(?node, ?crtc, ?err, "Failed to queue native desktop scene");
     } else {
+        if lock_blanking {
+            state.session_lock_controller.queue_blank_frame(&output);
+        }
         tracing::trace!(?node, ?crtc, "Queued native desktop scene");
     }
 }
@@ -1154,6 +1255,11 @@ fn add_drm_device(
                                         ?err,
                                         "Failed to complete native DRM frame"
                                     );
+                                    if state.session_lock_controller.phase()
+                                        != crate::handlers::session_lock::SessionLockPhase::Unlocked
+                                    {
+                                        state.session_lock_controller.fail_closed();
+                                    }
                                     false
                                 }
                             }
@@ -1168,11 +1274,45 @@ fn add_drm_device(
                 };
 
                 if completed {
+                    let completed_output = devices
+                        .get(&node)
+                        .and_then(|device| device.outputs.iter().find(|output| output.crtc == crtc))
+                        .and_then(|native_output| native_output.output.clone());
+
+                    if let Some(output) = completed_output {
+                        let was_unlocking = state.session_lock_controller.phase()
+                            == crate::handlers::session_lock::SessionLockPhase::Unlocking;
+
+                        let all_outputs_blanked =
+                            state.session_lock_controller.complete_blank_frame(&output);
+
+                        if was_unlocking && all_outputs_blanked {
+                            if state.session_lock_controller.finish_unlock() {
+                                if let Err(err) = state.restore_session_lock_input() {
+                                    error!(?err, "Failed to restore input after session unlock");
+                                    state.session_lock_controller.fail_closed();
+                                }
+                            } else {
+                                state.session_lock_controller.fail_closed();
+                                error!("Unlock blank-frame barrier completed but unlock transition was rejected");
+                            }
+                        }
+                    }
+
                     render_native_scene(state, node, crtc, &mut devices);
+                } else if state.session_lock_controller.phase()
+                    != crate::handlers::session_lock::SessionLockPhase::Unlocked
+                {
+                    state.session_lock_controller.fail_closed();
                 }
             }
             DrmEvent::Error(err) => {
                 error!(?node, ?err, "Native DRM event error");
+                if state.session_lock_controller.phase()
+                    != crate::handlers::session_lock::SessionLockPhase::Unlocked
+                {
+                    state.session_lock_controller.fail_closed();
+                }
             }
         },
     ) {

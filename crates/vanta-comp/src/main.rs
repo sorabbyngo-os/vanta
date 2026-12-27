@@ -22,7 +22,7 @@ use calloop::{
 use smithay::reexports::wayland_server::Display;
 pub use state::Vanta;
 use std::os::unix::process::CommandExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use vanta_app_platform::{instance::InstanceManager, ApplicationCatalog};
 
 /// Block shutdown signals before creating any worker threads or child processes.
@@ -164,7 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spatial: None,
     };
 
-    children.shell = spawn_shell();
+    children.shell = spawn_shell(Arc::clone(&state.session_lock_authorization));
     children.spatial = spawn_spatial(&state.socket_name);
 
     // Install signal handling after spawning children so they retain their
@@ -375,7 +375,7 @@ fn spawn_notifications_service() -> std::io::Result<std::process::Child> {
     Ok(child)
 }
 
-fn spawn_shell() -> Option<std::process::Child> {
+fn spawn_shell(authorization: Arc<Mutex<Option<(i32, u32)>>>) -> Option<std::process::Child> {
     let shell_path = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(|dir| dir.join("vanta-shell")));
@@ -395,10 +395,44 @@ fn spawn_shell() -> Option<std::process::Child> {
 
     let mut command = std::process::Command::new(&shell_path);
     configure_child_command(&mut command);
+    command.stdin(std::process::Stdio::piped());
 
     match command.spawn() {
-        Ok(child) => {
-            eprintln!("vanta-comp: started vanta-shell (pid {})", child.id());
+        Ok(mut child) => {
+            let pid = child.id();
+            let uid = unsafe { libc::geteuid() };
+            let Ok(pid) = i32::try_from(pid) else {
+                eprintln!("vanta-comp: shell PID is out of range");
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            };
+            match authorization.lock() {
+                Ok(mut trusted) => *trusted = Some((pid, uid)),
+                Err(_) => {
+                    eprintln!("vanta-comp: shell authorization state is poisoned");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+            let Some(mut startup_gate) = child.stdin.take() else {
+                eprintln!("vanta-comp: shell startup gate was not created");
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            };
+            if let Err(error) = std::io::Write::write_all(&mut startup_gate, &[1]) {
+                if let Ok(mut trusted) = authorization.lock() {
+                    *trusted = None;
+                }
+                eprintln!("vanta-comp: failed to release shell startup gate: {error}");
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            drop(startup_gate);
+            eprintln!("vanta-comp: started trusted vanta-shell (pid {pid})");
             Some(child)
         }
         Err(error) => {
