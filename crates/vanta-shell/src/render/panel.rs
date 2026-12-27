@@ -26,25 +26,22 @@ pub fn draw(
     let control_h = 30.0_f32.min(h);
     let baseline = control_y + (control_h - 13.0) * 0.5 + 10.0;
 
-    // Activities and workspace indicators share one glass pill.
+    // Compact workspace indicator; Activities button removed.
     let count = workspace_count.clamp(1, 15);
     let active = active_workspace.min(count - 1);
     let dot_spacing = 10.0;
     let dots_width = count as f32 * dot_spacing - 4.0;
-    let activities_width = 104.0 + dots_width + 18.0;
+    let workspace_pill_width = dots_width + 24.0;
+    let dots_start = 24.0;
 
     canvas.rounded_rect_f(
         12.0,
         control_y,
-        activities_width,
+        workspace_pill_width,
         control_h,
         10.0,
         colors.glass_surface,
     );
-
-    font.draw_text(canvas, 25.0, baseline, "Activities", colors.text, 13.0);
-
-    let dots_start = 25.0 + font.text_width("Activities", 13.0) + 15.0;
 
     for index in 0..count {
         let is_active = index == active;
@@ -67,13 +64,13 @@ pub fn draw(
     }
 
     // Keep the space after the Activities pill available for future widgets.
-    let content_start = 12.0 + activities_width + 22.0;
+    let content_start = 12.0 + workspace_pill_width + 22.0;
 
     // Shared geometry keeps the workspace pill clear of Quick Settings.
     let (quick_x, quick_y, quick_width, quick_height) = quick_settings_bounds(width, height);
 
     let label = format!("WORKSPACE  {} / {}", active + 1, count);
-    let label_width = font.text_width(&label, 10.5);
+    let label_width = font.text_width(&label, 14.5);
     let pill_width = label_width + 24.0;
     let pill_x = (quick_x - 10.0 - pill_width).max(content_start);
 
@@ -93,7 +90,7 @@ pub fn draw(
             baseline,
             &label,
             colors.text_muted,
-            10.5,
+            14.5,
         );
     }
 
@@ -139,10 +136,10 @@ pub fn draw(
     font.draw_text(
         canvas,
         quick_x + 17.0,
-        quick_y + 19.0,
+        quick_y + 20.0,
         "Controls",
         colors.text,
-        12.0,
+        15.5,
     );
 }
 
