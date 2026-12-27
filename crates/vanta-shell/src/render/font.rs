@@ -7,6 +7,7 @@ use std::time::Instant;
 
 const PRIMARY_FONT_PATH: &str = "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf";
 const GLYPH_CACHE_LIMIT: usize = 2048;
+const UI_FONT_SCALE: f32 = 1.10;
 
 type GlyphKey = (u16, u32, u32, u32);
 
@@ -89,7 +90,7 @@ impl FontRenderer {
     ) {
         let started = Instant::now();
 
-        let size = size.max(1.0);
+        let size = (size * UI_FONT_SCALE).max(1.0);
         let scaled = self.font.as_scaled(size);
         let mut cursor_x = x;
         let mut previous_glyph = None;
@@ -171,7 +172,7 @@ impl FontRenderer {
 
     /// Measure a single line with the same advances and kerning used to draw it.
     pub fn text_width(&self, text: &str, size: f32) -> f32 {
-        let scaled = self.font.as_scaled(size.max(1.0));
+        let scaled = self.font.as_scaled((size * UI_FONT_SCALE).max(1.0));
         let mut width = 0.0;
         let mut previous_glyph = None;
 
