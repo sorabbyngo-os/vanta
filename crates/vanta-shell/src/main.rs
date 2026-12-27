@@ -62,6 +62,13 @@ const QUICK_SETTINGS_WIDTH: u32 = 376;
 const QUICK_SETTINGS_HEIGHT: u32 = 640;
 
 fn main() {
+    let stdin = std::io::stdin();
+    let mut startup_gate = stdin.lock();
+    let mut release = [0_u8; 1];
+    std::io::Read::read_exact(&mut startup_gate, &mut release)
+        .expect("compositor startup gate was not released");
+    assert_eq!(release, [1], "invalid compositor startup gate");
+    drop(startup_gate);
     let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY is not set");
     let (globals, event_queue) = registry_queue_init(&conn).unwrap();
     let qh = event_queue.handle();
