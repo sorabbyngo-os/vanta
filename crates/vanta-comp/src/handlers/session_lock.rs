@@ -31,6 +31,10 @@ impl SessionLockController {
         self.phase
     }
 
+    pub(crate) fn tracks_output(&self, output: &Output) -> bool {
+        self.outputs.contains(output)
+    }
+
     pub(crate) fn begin_blanking(&mut self, outputs: impl IntoIterator<Item = Output>) -> bool {
         if self.phase != SessionLockPhase::Unlocked {
             return false;
@@ -112,16 +116,20 @@ impl SessionLockController {
 
     /// Whether this output needs its first blank frame queued.
     pub(crate) fn needs_blank_frame(&self, output: &Output) -> bool {
-        matches!(self.phase, SessionLockPhase::Blanking | SessionLockPhase::Unlocking)
-            && self.outputs.contains(output)
+        matches!(
+            self.phase,
+            SessionLockPhase::Blanking | SessionLockPhase::Unlocking
+        ) && self.outputs.contains(output)
             && !self.blanked_outputs.contains(output)
             && !self.pending_blank_outputs.contains(output)
     }
 
     /// Record that an opaque blank frame was successfully queued for an output.
     pub(crate) fn queue_blank_frame(&mut self, output: &Output) -> bool {
-        if !matches!(self.phase, SessionLockPhase::Blanking | SessionLockPhase::Unlocking)
-            || !self.outputs.contains(output)
+        if !matches!(
+            self.phase,
+            SessionLockPhase::Blanking | SessionLockPhase::Unlocking
+        ) || !self.outputs.contains(output)
         {
             return false;
         }
@@ -131,8 +139,10 @@ impl SessionLockController {
 
     /// Acknowledge a queued blank frame only after its DRM completion event.
     pub(crate) fn complete_blank_frame(&mut self, output: &Output) -> bool {
-        if !matches!(self.phase, SessionLockPhase::Blanking | SessionLockPhase::Unlocking)
-            || !self.pending_blank_outputs.remove(output)
+        if !matches!(
+            self.phase,
+            SessionLockPhase::Blanking | SessionLockPhase::Unlocking
+        ) || !self.pending_blank_outputs.remove(output)
         {
             return false;
         }
@@ -197,7 +207,7 @@ use smithay::{
         keyboard::KeyboardSource,
         pointer::{Focus, GrabStartData},
     },
-    reexports::wayland_server::protocol::wl_output::WlOutput,
+    reexports::wayland_server::{protocol::wl_output::WlOutput, Resource},
     utils::SERIAL_COUNTER,
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
@@ -424,15 +434,107 @@ impl SessionLockHandler for Vanta {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        // Locking is deliberately unavailable until secure rendering and
-        // input inhibition have been implemented.
-        drop(confirmation);
+        use crate::handlers::session_lock::SessionLockPhase;
+
+        if self.pending_session_locker.is_some()
+            || self.session_lock_controller.phase() != SessionLockPhase::Unlocked
+        {
+            drop(confirmation);
+            return;
+        }
+
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+
+        let native_ready = self
+            .native_renderer_registry
+            .as_ref()
+            .is_some_and(|registry| registry.supports_session_lock(&outputs));
+
+        if !native_ready || self.native_redraw_sender.is_none() {
+            drop(confirmation);
+            return;
+        }
+
+        if !self.session_lock_controller.begin_blanking(outputs) {
+            drop(confirmation);
+            return;
+        }
+
+        self.session_lock_resource_id = Some(confirmation.ext_session_lock().id());
+
+        self.inhibit_session_lock_input();
+        self.pending_session_locker = Some(confirmation);
+
+        let redraw_result = self
+            .native_redraw_sender
+            .as_ref()
+            .map(|sender| sender.send(()));
+
+        if !matches!(redraw_result, Some(Ok(()))) {
+            self.session_lock_controller.fail_closed();
+            self.pending_session_locker.take();
+            self.session_lock_resource_id = None;
+            self.session_lock_surfaces.clear();
+            tracing::error!("Failed to schedule native blank frames for session lock");
+        }
     }
 
     fn unlock(&mut self) {}
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        // Lock surfaces are not accepted before secure rendering is ready.
-        drop((surface, output));
+        // Only surfaces belonging to the selected lock request may be
+        // associated with compositor outputs.
+        let selected_lock =
+            self.session_lock_resource_id.as_ref() == Some(&surface.ext_session_lock().id());
+        if !selected_lock {
+            drop((surface, output));
+            return;
+        }
+
+        let Some(output_model) = Output::from_resource(&output) else {
+            self.session_lock_controller.fail_closed();
+            drop(surface);
+            return;
+        };
+
+        if !output_model.owns(&output) || !self.session_lock_controller.tracks_output(&output_model)
+        {
+            self.session_lock_controller.fail_closed();
+            drop(surface);
+            return;
+        }
+
+        let Some(geometry) = self.space.output_geometry(&output_model) else {
+            self.session_lock_controller.fail_closed();
+            drop(surface);
+            return;
+        };
+
+        let (Ok(width), Ok(height)) = (
+            u32::try_from(geometry.size.w),
+            u32::try_from(geometry.size.h),
+        ) else {
+            self.session_lock_controller.fail_closed();
+            drop(surface);
+            return;
+        };
+
+        if width == 0 || height == 0 || !surface.alive() {
+            self.session_lock_controller.fail_closed();
+            drop(surface);
+            return;
+        }
+
+        if self.session_lock_surfaces.contains_key(&output_model) {
+            self.session_lock_controller.fail_closed();
+            drop(surface);
+            return;
+        }
+
+        // Smithay sends the initial configure after this callback returns.
+        surface.with_pending_state(|pending| {
+            pending.size = Some((width, height).into());
+        });
+        self.session_lock_surfaces.insert(output_model, surface);
     }
 }

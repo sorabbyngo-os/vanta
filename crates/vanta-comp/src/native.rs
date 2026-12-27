@@ -116,6 +116,36 @@ pub(crate) struct NativeRendererRegistry {
 }
 
 impl NativeRendererRegistry {
+    /// Verify that every published compositor output has a live DRM
+    /// compositor and renderer before allowing presentation-dependent work.
+    pub(crate) fn supports_session_lock(&self, outputs: &[Output]) -> bool {
+        if outputs.is_empty() {
+            return false;
+        }
+
+        let devices = self.devices.borrow();
+
+        let active_count = devices
+            .values()
+            .flat_map(|device| device.outputs.iter())
+            .filter(|output| output.output.is_some())
+            .count();
+
+        if active_count != outputs.len() {
+            return false;
+        }
+
+        outputs.iter().all(|target| {
+            devices.values().any(|device| {
+                device.renderer.is_some()
+                    && device.outputs.iter().any(|native_output| {
+                        native_output.output.as_ref() == Some(target)
+                            && native_output.compositor.is_some()
+                    })
+            })
+        })
+    }
+
     pub(crate) fn displays(&self) -> Vec<vanta_ipc::DisplayInfo> {
         self.devices
             .borrow()
@@ -1280,11 +1310,45 @@ fn add_drm_device(
                         .and_then(|native_output| native_output.output.clone());
 
                     if let Some(output) = completed_output {
-                        let was_unlocking = state.session_lock_controller.phase()
-                            == crate::handlers::session_lock::SessionLockPhase::Unlocking;
+                        use crate::handlers::session_lock::SessionLockPhase;
+
+                        let phase = state.session_lock_controller.phase();
+                        let was_blanking = phase == SessionLockPhase::Blanking;
+                        let was_unlocking = phase == SessionLockPhase::Unlocking;
 
                         let all_outputs_blanked =
                             state.session_lock_controller.complete_blank_frame(&output);
+
+                        if was_blanking && all_outputs_blanked {
+                            if let Some(locker) = state.pending_session_locker.take() {
+                                if state.session_lock_controller.confirm_locked() {
+                                    locker.lock();
+
+                                    let redraw_scheduled = state
+                                        .native_redraw_sender
+                                        .as_ref()
+                                        .is_some_and(|sender| sender.send(()).is_ok());
+
+                                    if !redraw_scheduled {
+                                        state.session_lock_controller.fail_closed();
+                                        error!(
+                                            "Session lock confirmed, but lock-surface redraw could not be scheduled"
+                                        );
+                                    }
+                                } else {
+                                    drop(locker);
+                                    state.session_lock_controller.fail_closed();
+                                    error!(
+                                        "All outputs blanked, but session-lock confirmation was rejected"
+                                    );
+                                }
+                            } else {
+                                state.session_lock_controller.fail_closed();
+                                error!(
+                                    "All outputs blanked without a pending session-lock confirmation"
+                                );
+                            }
+                        }
 
                         if was_unlocking && all_outputs_blanked {
                             if state.session_lock_controller.finish_unlock() {
@@ -1294,9 +1358,20 @@ fn add_drm_device(
                                 }
                             } else {
                                 state.session_lock_controller.fail_closed();
-                                error!("Unlock blank-frame barrier completed but unlock transition was rejected");
+                                error!(
+                                    "Unlock blank-frame barrier completed but unlock transition was rejected"
+                                );
                             }
                         }
+                    } else if state.session_lock_controller.phase()
+                        != crate::handlers::session_lock::SessionLockPhase::Unlocked
+                    {
+                        state.session_lock_controller.fail_closed();
+                        error!(
+                            ?node,
+                            ?crtc,
+                            "Completed DRM frame has no matching session-lock output"
+                        );
                     }
 
                     render_native_scene(state, node, crtc, &mut devices);
