@@ -23,6 +23,7 @@ use smithay::reexports::wayland_server::Display;
 pub use state::Vanta;
 use std::os::unix::process::CommandExt;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use vanta_app_platform::{instance::InstanceManager, ApplicationCatalog};
 
 /// Block shutdown signals before creating any worker threads or child processes.
@@ -180,8 +181,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend_setup_ms = backend_started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(backend_setup_ms, "Vanta backend and shell setup completed");
 
-    if let Err(error) = event_loop.run(None, &mut state, move |_| {
-        // Vanta is running
+    let shell_authorization = Arc::clone(&state.session_lock_authorization);
+    let mut shell_monitor_error_reported = false;
+
+    if let Err(error) = event_loop.run(Some(Duration::from_millis(250)), &mut state, |state| {
+        let shell_status = children.shell.as_mut().map(|child| child.try_wait());
+
+        match shell_status {
+            Some(Ok(Some(status))) => {
+                children.shell = None;
+
+                if let Ok(mut trusted) = shell_authorization.lock() {
+                    *trusted = None;
+                } else {
+                    state.fail_closed_session_lock();
+                    eprintln!("vanta-comp: shell authorization mutex poisoned");
+                }
+
+                if state.session_lock_controller.phase()
+                    != handlers::session_lock::SessionLockPhase::Unlocked
+                {
+                    state.fail_closed_session_lock();
+                }
+
+                eprintln!("vanta-comp: trusted vanta-shell exited: {status}");
+            }
+            Some(Err(error)) => {
+                if !shell_monitor_error_reported {
+                    if let Ok(mut trusted) = shell_authorization.lock() {
+                        *trusted = None;
+                    } else {
+                        state.fail_closed_session_lock();
+                    }
+
+                    state.fail_closed_session_lock();
+                    eprintln!("vanta-comp: failed to monitor vanta-shell: {error}");
+                    shell_monitor_error_reported = true;
+                }
+            }
+            Some(Ok(None)) | None => {}
+        }
     }) {
         eprintln!("[VANTA-EVENT-LOOP-ERROR] {error:?}");
         drop(children);

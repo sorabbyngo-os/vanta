@@ -22,8 +22,9 @@ pub fn draw(
 
     // Full-width glass surface with a subtle upper reflection.
 
-    let control_y = ((h - 30.0) * 0.5).max(0.0);
-    let control_h = 30.0_f32.min(h);
+    const CONTROL_HEIGHT: f32 = 28.0;
+    let control_y = ((h - CONTROL_HEIGHT) * 0.5).max(0.0);
+    let control_h = CONTROL_HEIGHT.min(h);
     let baseline = control_y + (control_h - 13.0) * 0.5 + 10.0;
 
     // Compact workspace indicator; Activities button removed.
@@ -113,7 +114,7 @@ pub fn draw(
         font.draw_text(
             canvas,
             date_x + (date_width - date_text_width) * 0.5,
-            date_y + 20.0,
+            date_y + 19.0,
             date_label,
             colors.text,
             17.5,
@@ -136,7 +137,7 @@ pub fn draw(
     font.draw_text(
         canvas,
         quick_x + 17.0,
-        quick_y + 20.0,
+        quick_y + 19.0,
         "Controls",
         colors.text,
         15.5,
@@ -146,12 +147,12 @@ pub fn draw(
 /// Panel-local geometry shared by rendering and pointer hit-testing.
 pub fn quick_settings_bounds(width: u32, height: u32) -> (f32, f32, f32, f32) {
     let x = (width as f32 - 112.0).max(8.0);
-    let y = ((height as f32 - 30.0) * 0.5).max(0.0);
+    let y = ((height as f32 - 28.0) * 0.5).max(0.0);
     (
         x,
         y,
         100.0_f32.min((width as f32 - x).max(0.0)),
-        30.0_f32.min(height as f32),
+        28.0_f32.min(height as f32),
     )
 }
 
@@ -174,13 +175,13 @@ pub fn date_bounds(
     let label_width = font.text_width(label, 17.5);
     let button_width = (label_width + 28.0).min(width as f32);
     let x = (width as f32 - button_width) * 0.5;
-    let y = ((height as f32 - 30.0) * 0.5).max(0.0);
+    let y = ((height as f32 - 28.0) * 0.5).max(0.0);
 
     // Hide the date trigger rather than overlap either side's controls.
     let left_clear = x >= 12.0 + 150.0;
     let right_clear = x + button_width <= quick_x - 12.0;
     if left_clear && right_clear {
-        (x, y, button_width, 30.0_f32.min(height as f32))
+        (x, y, button_width, 28.0_f32.min(height as f32))
     } else {
         (0.0, 0.0, 0.0, 0.0)
     }

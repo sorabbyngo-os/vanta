@@ -123,8 +123,27 @@ impl CompositorHandler for Vanta {
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
         resize_grab::handle_commit(&mut self.space, surface);
 
-        if let Some(sender) = self.native_redraw_sender.as_ref() {
-            let _ = sender.send(());
+        let mut committed_root = surface.clone();
+        while let Some(parent) = get_parent(&committed_root) {
+            committed_root = parent;
+        }
+
+        let is_lock_surface = self
+            .session_lock_surfaces
+            .values()
+            .any(|lock_surface| lock_surface.wl_surface() == &committed_root);
+
+        let redraw_failed = self
+            .native_redraw_sender
+            .as_ref()
+            .map(|sender| sender.send(()).is_err())
+            .unwrap_or(true);
+
+        if is_lock_surface && redraw_failed {
+            self.fail_closed_session_lock();
+            eprintln!(
+                "vanta-comp: lock-surface redraw failed or unavailable; keeping session fail-closed"
+            );
         }
     }
 }

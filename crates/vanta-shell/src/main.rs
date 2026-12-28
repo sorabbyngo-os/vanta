@@ -12,11 +12,16 @@ mod power_worker;
 mod render;
 mod storage_worker;
 mod widgets;
+mod world_clock_preferences;
+mod world_clock_search_worker;
+mod world_clock_worker;
 
 use std::{
     collections::HashMap,
+    io::Write,
     num::NonZeroU32,
     path::PathBuf,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -69,6 +74,7 @@ fn main() {
         .expect("compositor startup gate was not released");
     assert_eq!(release, [1], "invalid compositor startup gate");
     drop(startup_gate);
+
     let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY is not set");
     let (globals, event_queue) = registry_queue_init(&conn).unwrap();
     let qh = event_queue.handle();
@@ -94,6 +100,12 @@ fn main() {
 
     let (control_sender, control_receiver) = channel::channel();
     let (notification_sender, notification_receiver) = channel::channel();
+    let (world_clock_sender, world_clock_receiver) = channel::channel();
+    let world_clock_preferences = world_clock_preferences::WorldClockPreferences::load();
+    let (world_clock_update_sender, world_clock_update_receiver) = std::sync::mpsc::channel();
+    let (world_clock_search_sender, world_clock_search_receiver) = channel::channel();
+    let (world_clock_search_request_sender, world_clock_search_request_receiver) =
+        std::sync::mpsc::channel();
 
     let (storage_sender, storage_receiver) = channel::channel();
     let (power_sender, power_receiver) = channel::channel();
@@ -119,6 +131,56 @@ fn main() {
             }
         })
         .expect("Failed to register the Notifications worker channel");
+
+    event_loop
+        .handle()
+        .insert_source(
+            world_clock_receiver,
+            |event: channel::Event<Vec<render::calendar::WorldClockEntry>>, _, shell| match event {
+                channel::Event::Msg(clocks) => {
+                    eprintln!("VANTA_WORLD_CLOCK: received {} city clocks", clocks.len());
+                    shell.world_clocks = clocks;
+                    if shell.calendar_visible
+                        && shell.calendar_tab == render::calendar::CalendarTab::WorldClock
+                    {
+                        shell.request_calendar_redraw();
+                    }
+                }
+                channel::Event::Closed => {
+                    eprintln!("vanta-shell: World Clock worker channel closed");
+                }
+            },
+        )
+        .expect("Failed to register the World Clock worker channel");
+    event_loop
+        .handle()
+        .insert_source(
+            world_clock_search_receiver,
+            |event: channel::Event<world_clock_search_worker::WorldClockSearchEvent>, _, shell| {
+                if let channel::Event::Msg(event) = event {
+                    if !shell.world_clock_picker_open
+                        || event.query != shell.world_clock_picker_query
+                    {
+                        return;
+                    }
+
+                    shell.world_clock_search_results = event.results;
+                    shell.world_clock_search_status = event.error.unwrap_or_else(|| {
+                        if shell.world_clock_search_results.is_empty()
+                            && !shell.world_clock_picker_query.trim().is_empty()
+                        {
+                            "No matching cities found.".to_owned()
+                        } else {
+                            String::new()
+                        }
+                    });
+
+                    shell.world_clock_picker_selected = 0;
+                    shell.request_calendar_redraw();
+                }
+            },
+        )
+        .expect("Failed to register the World Clock search channel");
 
     event_loop
         .handle()
@@ -172,6 +234,17 @@ fn main() {
         .expect("Failed to start the Storage worker");
     let power_worker =
         power_worker::PowerWorker::new(power_sender).expect("Failed to start the Power worker");
+    let world_clock_worker = world_clock_worker::WorldClockWorker::new(
+        world_clock_sender,
+        world_clock_preferences.cities.clone(),
+        world_clock_update_receiver,
+    )
+    .expect("Failed to start the World Clock worker");
+    let world_clock_search_worker = world_clock_search_worker::WorldClockSearchWorker::new(
+        world_clock_search_sender,
+        world_clock_search_request_receiver,
+    )
+    .expect("Failed to start the World Clock search worker");
     let application_worker = application_worker::ApplicationWorker::new(application_sender)
         .expect("Failed to start the Application worker");
 
@@ -268,6 +341,8 @@ fn main() {
         dock_pool,
         notification_pool,
         calendar_pool: None,
+        _world_clock_worker: world_clock_worker,
+        _world_clock_search_worker: world_clock_search_worker,
         panel_layer: Some(panel_layer),
         dock_layer: Some(dock_layer),
         notification_layer: Some(notification_layer),
@@ -279,6 +354,7 @@ fn main() {
         notification_opacity: 0.0,
         calendar_layer: None,
         calendar_visible: false,
+        calendar_tab: render::calendar::CalendarTab::Calendar,
         calendar_first_configure: true,
         calendar_redraw_pending: false,
         calendar_keyboard_focused: false,
@@ -289,6 +365,19 @@ fn main() {
         calendar_month: render::calendar::now().map(|d| d.month).unwrap_or(1),
         calendar_selected_day: render::calendar::now().map(|d| d.day).unwrap_or(1),
         calendar_notifications: std::collections::VecDeque::new(),
+        world_clocks: Vec::new(),
+        world_clock_preferences,
+        world_clock_update_sender,
+        world_clock_picker_open: false,
+        world_clock_picker_query: String::new(),
+        world_clock_picker_cursor: 0,
+        world_clock_picker_all_selected: false,
+        world_clock_picker_caret_visible: true,
+        world_clock_picker_caret_last_toggle: Instant::now(),
+        world_clock_picker_selected: 0,
+        world_clock_search_request_sender,
+        world_clock_search_results: Vec::new(),
+        world_clock_search_status: String::new(),
         calendar_clock_last_check: Instant::now(),
         calendar_clock_minute: None,
         quick_settings_layer: None,
@@ -548,6 +637,8 @@ struct VantaShell {
     dock_pool: SlotPool,
     notification_pool: SlotPool,
     calendar_pool: Option<SlotPool>,
+    _world_clock_worker: world_clock_worker::WorldClockWorker,
+    _world_clock_search_worker: world_clock_search_worker::WorldClockSearchWorker,
 
     panel_layer: Option<LayerSurface>,
     dock_layer: Option<LayerSurface>,
@@ -560,6 +651,7 @@ struct VantaShell {
     notification_opacity: f32,
     calendar_layer: Option<LayerSurface>,
     calendar_visible: bool,
+    calendar_tab: render::calendar::CalendarTab,
     calendar_first_configure: bool,
     calendar_redraw_pending: bool,
     calendar_keyboard_focused: bool,
@@ -570,6 +662,20 @@ struct VantaShell {
     calendar_month: u32,
     calendar_selected_day: u32,
     calendar_notifications: std::collections::VecDeque<vanta_notifications::NotificationData>,
+    world_clocks: Vec<render::calendar::WorldClockEntry>,
+    world_clock_preferences: world_clock_preferences::WorldClockPreferences,
+    world_clock_update_sender:
+        std::sync::mpsc::Sender<Vec<world_clock_preferences::WorldClockCity>>,
+    world_clock_picker_open: bool,
+    world_clock_picker_query: String,
+    world_clock_picker_cursor: usize,
+    world_clock_picker_all_selected: bool,
+    world_clock_picker_caret_visible: bool,
+    world_clock_picker_caret_last_toggle: Instant,
+    world_clock_picker_selected: usize,
+    world_clock_search_request_sender: std::sync::mpsc::Sender<String>,
+    world_clock_search_results: Vec<world_clock_search_worker::WorldClockSearchResult>,
+    world_clock_search_status: String,
     calendar_clock_last_check: Instant,
     calendar_clock_minute: Option<(i32, u32, u32, u32, u32, u32)>,
     quick_settings_layer: Option<LayerSurface>,
@@ -916,6 +1022,14 @@ impl VantaShell {
     }
 
     fn tick_animations(&mut self) {
+        if self.calendar_visible
+            && self.world_clock_picker_open
+            && self.world_clock_picker_caret_last_toggle.elapsed() >= Duration::from_millis(500)
+        {
+            self.world_clock_picker_caret_visible = !self.world_clock_picker_caret_visible;
+            self.world_clock_picker_caret_last_toggle = Instant::now();
+            self.request_calendar_redraw();
+        }
         let now = Instant::now();
 
         let expired = self
@@ -1644,6 +1758,12 @@ impl VantaShell {
             return;
         }
 
+        self.calendar_tab = render::calendar::CalendarTab::Calendar;
+        self.world_clock_picker_open = false;
+        self.world_clock_picker_query.clear();
+        self.world_clock_picker_selected = 0;
+        self.world_clock_search_results.clear();
+        self.world_clock_search_status.clear();
         if let Some(date) = render::calendar::now() {
             self.calendar_year = date.year;
             self.calendar_month = date.month;
@@ -1671,7 +1791,7 @@ impl VantaShell {
         layer.set_anchor(Anchor::TOP);
         layer.set_margin((BAR_H + 8) as i32, 0, 0, 0);
         layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.set_size(self.calendar_width, self.calendar_height);
         layer.commit();
 
@@ -1748,11 +1868,22 @@ impl VantaShell {
                 width,
                 height,
                 date,
+                self.calendar_tab,
                 self.calendar_year,
                 self.calendar_month,
                 self.calendar_selected_day,
                 self.calendar_entrance,
                 &notifications,
+                &self.world_clocks,
+                &self.world_clock_preferences.cities,
+                self.world_clock_picker_open,
+                &self.world_clock_picker_query,
+                self.world_clock_picker_cursor,
+                self.world_clock_picker_all_selected,
+                self.world_clock_picker_caret_visible,
+                self.world_clock_picker_selected,
+                &self.world_clock_search_results,
+                &self.world_clock_search_status,
                 &self.theme,
             );
         }
@@ -1839,12 +1970,19 @@ impl VantaShell {
             )
             .expect("quick settings shm buffer");
 
-        let buffer_elapsed = render_started.elapsed();
-        let draw_started = Instant::now();
-        let primitive_profile;
+        static PROFILE_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let profile_enabled =
+            *PROFILE_ENABLED.get_or_init(|| std::env::var_os("VANTA_PROFILE_RENDER").is_some());
+
+        let buffer_elapsed = profile_enabled.then(|| render_started.elapsed());
+        let draw_started = profile_enabled.then(Instant::now);
 
         {
-            let mut frame = render::primitives::Canvas::new_profiled(canvas, width, height);
+            let mut frame = if profile_enabled {
+                render::primitives::Canvas::new_profiled(canvas, width, height)
+            } else {
+                render::primitives::Canvas::new(canvas, width, height)
+            };
             frame.clear(0x00000000);
             render::quick_settings::draw(
                 &mut frame,
@@ -1867,27 +2005,33 @@ impl VantaShell {
                 &self.source_mute_values,
                 self.quick_settings_entrance,
             );
-            primitive_profile = frame.take_profile();
-        }
 
-        let draw_elapsed = draw_started.elapsed();
-        let (text_calls, text_ns) = self.font_renderer.take_draw_metrics();
-        eprintln!(
-            "VANTA_RENDER_PROFILE: buffer={:.2}ms draw={:.2}ms text_calls={} text={:.2}ms",
-            buffer_elapsed.as_secs_f64() * 1000.0,
-            draw_elapsed.as_secs_f64() * 1000.0,
-            text_calls,
-            text_ns as f64 / 1_000_000.0,
-        );
-        eprintln!(
-            "VANTA_PRIMITIVE_PROFILE: fill={} {:.2}ms rounded={} {:.2}ms blit={} {:.2}ms",
-            primitive_profile[0],
-            primitive_profile[1] as f64 / 1_000_000.0,
-            primitive_profile[2],
-            primitive_profile[3] as f64 / 1_000_000.0,
-            primitive_profile[4],
-            primitive_profile[5] as f64 / 1_000_000.0,
-        );
+            if profile_enabled {
+                let primitive_profile = frame.take_profile();
+                let draw_elapsed = draw_started
+                    .as_ref()
+                    .map(Instant::elapsed)
+                    .unwrap_or_default();
+                let (text_calls, text_ns) = self.font_renderer.take_draw_metrics();
+
+                eprintln!(
+                    "VANTA_RENDER_PROFILE: surface=quick_settings buffer={:.2}ms draw={:.2}ms text_calls={} text={:.2}ms",
+                    buffer_elapsed.unwrap_or_default().as_secs_f64() * 1000.0,
+                    draw_elapsed.as_secs_f64() * 1000.0,
+                    text_calls,
+                    text_ns as f64 / 1_000_000.0,
+                );
+                eprintln!(
+                    "VANTA_PRIMITIVE_PROFILE: surface=quick_settings fill={} {:.2}ms rounded={} {:.2}ms blit={} {:.2}ms",
+                    primitive_profile[0],
+                    primitive_profile[1] as f64 / 1_000_000.0,
+                    primitive_profile[2],
+                    primitive_profile[3] as f64 / 1_000_000.0,
+                    primitive_profile[4],
+                    primitive_profile[5] as f64 / 1_000_000.0,
+                );
+            }
+        }
 
         let render_elapsed = render_started.elapsed();
         let submit_started = Instant::now();
@@ -2443,9 +2587,8 @@ impl KeyboardHandler for VantaShell {
             .as_ref()
             .is_some_and(|layer| surface == layer.wl_surface());
         eprintln!(
-            "VANTA_INPUT: keyboard enter; launcher_surface_match={}, layer_present={}",
-            self.application_grid_keyboard_focused,
-            self.application_grid_layer.is_some()
+            "VANTA_INPUT: keyboard enter; launcher_surface_match={}, calendar_surface_match={}",
+            self.application_grid_keyboard_focused, self.calendar_keyboard_focused
         );
     }
 
@@ -2485,9 +2628,60 @@ impl KeyboardHandler for VantaShell {
         use smithay_client_toolkit::seat::keyboard::Keysym;
 
         if self.calendar_keyboard_focused && self.calendar_visible {
+            let mut redraw = false;
+            let mut query_changed = false;
+
             match event.keysym {
-                Keysym::Escape => self.close_calendar(),
-                Keysym::Left | Keysym::Right => {
+                Keysym::Escape => {
+                    if self.world_clock_picker_open {
+                        self.world_clock_picker_open = false;
+                        self.world_clock_picker_query.clear();
+                        self.world_clock_picker_selected = 0;
+                        self.world_clock_search_results.clear();
+                        self.world_clock_search_status.clear();
+                        redraw = true;
+                    } else {
+                        self.close_calendar();
+                    }
+                }
+
+                Keysym::Tab => {
+                    use render::calendar::CalendarTab;
+
+                    let current = match self.calendar_tab {
+                        CalendarTab::Calendar => 0,
+                        CalendarTab::WorldClock => 1,
+                        CalendarTab::Alarm => 2,
+                        CalendarTab::Timer => 3,
+                        CalendarTab::Weather => 4,
+                    };
+                    let next = if self.keyboard_modifiers.shift {
+                        (current + 4) % 5
+                    } else {
+                        (current + 1) % 5
+                    };
+
+                    self.calendar_tab = match next {
+                        0 => CalendarTab::Calendar,
+                        1 => CalendarTab::WorldClock,
+                        2 => CalendarTab::Alarm,
+                        3 => CalendarTab::Timer,
+                        _ => CalendarTab::Weather,
+                    };
+
+                    if self.calendar_tab != CalendarTab::WorldClock {
+                        self.world_clock_picker_open = false;
+                        self.world_clock_picker_query.clear();
+                        self.world_clock_picker_selected = 0;
+                        self.world_clock_search_results.clear();
+                        self.world_clock_search_status.clear();
+                    }
+                    redraw = true;
+                }
+
+                Keysym::Left | Keysym::Right
+                    if self.calendar_tab == render::calendar::CalendarTab::Calendar =>
+                {
                     let direction = if event.keysym == Keysym::Left { -1 } else { 1 };
                     let month = self.calendar_month as i32 + direction;
 
@@ -2507,9 +2701,295 @@ impl KeyboardHandler for VantaShell {
                                 self.calendar_year,
                                 self.calendar_month,
                             ));
-                    self.request_calendar_redraw();
+                    redraw = true;
                 }
-                _ => {}
+
+                Keysym::Up | Keysym::Down
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open =>
+                {
+                    let count = self.world_clock_search_results.len();
+                    if count > 0 {
+                        if event.keysym == Keysym::Up {
+                            self.world_clock_picker_selected =
+                                self.world_clock_picker_selected.saturating_sub(1);
+                        } else {
+                            self.world_clock_picker_selected =
+                                (self.world_clock_picker_selected + 1).min(count - 1);
+                        }
+                        redraw = true;
+                    }
+                }
+
+                Keysym::space
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && !self.world_clock_picker_open =>
+                {
+                    self.world_clock_picker_open = true;
+                    self.world_clock_picker_query.clear();
+                    self.world_clock_picker_cursor = 0;
+                    self.world_clock_picker_all_selected = false;
+                    self.world_clock_picker_caret_visible = true;
+                    self.world_clock_picker_caret_last_toggle = Instant::now();
+                    self.world_clock_picker_selected = 0;
+                    query_changed = true;
+                    redraw = true;
+                }
+
+                Keysym::Return | Keysym::KP_Enter
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock =>
+                {
+                    if !self.world_clock_picker_open {
+                        self.world_clock_picker_open = true;
+                        self.world_clock_picker_query.clear();
+                        self.world_clock_picker_selected = 0;
+                    } else {
+                        if let Some(result) = self
+                            .world_clock_search_results
+                            .get(self.world_clock_picker_selected)
+                            .cloned()
+                        {
+                            if self
+                                .world_clock_preferences
+                                .add_city(&result.display_name(), &result.timezone)
+                            {
+                                if let Err(error) = self.world_clock_preferences.save() {
+                                    eprintln!(
+                                        "vanta-shell: failed to save World Clock cities: {error}"
+                                    );
+                                }
+                                let _ = self
+                                    .world_clock_update_sender
+                                    .send(self.world_clock_preferences.cities.clone());
+                                self.world_clock_picker_open = false;
+                                self.world_clock_picker_query.clear();
+                                self.world_clock_picker_selected = 0;
+                                self.world_clock_search_results.clear();
+                                self.world_clock_search_status.clear();
+                            }
+                        }
+                    }
+                    redraw = true;
+                }
+
+                Keysym::c
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open
+                        && self.keyboard_modifiers.ctrl =>
+                {
+                    if self.world_clock_picker_all_selected {
+                        if let Ok(mut child) = Command::new("wl-copy").stdin(Stdio::piped()).spawn()
+                        {
+                            if let Some(mut stdin) = child.stdin.take() {
+                                let _ = stdin.write_all(self.world_clock_picker_query.as_bytes());
+                            }
+                            let _ = child.wait();
+                        }
+                    }
+                }
+
+                Keysym::x
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open
+                        && self.keyboard_modifiers.ctrl =>
+                {
+                    if self.world_clock_picker_all_selected {
+                        if let Ok(mut child) = Command::new("wl-copy").stdin(Stdio::piped()).spawn()
+                        {
+                            if let Some(mut stdin) = child.stdin.take() {
+                                let _ = stdin.write_all(self.world_clock_picker_query.as_bytes());
+                            }
+                            let _ = child.wait();
+                        }
+                        self.world_clock_picker_query.clear();
+                        self.world_clock_picker_cursor = 0;
+                        self.world_clock_picker_all_selected = false;
+                        self.world_clock_picker_selected = 0;
+                        query_changed = true;
+                        redraw = true;
+                    }
+                }
+
+                Keysym::v
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open
+                        && self.keyboard_modifiers.ctrl =>
+                {
+                    if let Ok(output) = Command::new("wl-paste")
+                        .args(["--no-newline", "--type", "text/plain"])
+                        .output()
+                    {
+                        if output.status.success() {
+                            let pasted: String = String::from_utf8_lossy(&output.stdout)
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .collect();
+                            let mut chars: Vec<char> =
+                                self.world_clock_picker_query.chars().collect();
+                            if self.world_clock_picker_all_selected {
+                                chars.clear();
+                                self.world_clock_picker_cursor = 0;
+                                self.world_clock_picker_all_selected = false;
+                            }
+                            for c in pasted.chars() {
+                                if chars.len() >= 64 {
+                                    break;
+                                }
+                                chars.insert(self.world_clock_picker_cursor, c);
+                                self.world_clock_picker_cursor += 1;
+                            }
+                            self.world_clock_picker_query = chars.into_iter().collect();
+                            self.world_clock_picker_selected = 0;
+                            self.world_clock_picker_caret_visible = true;
+                            self.world_clock_picker_caret_last_toggle = Instant::now();
+                            query_changed = true;
+                            redraw = true;
+                        }
+                    }
+                }
+
+                Keysym::a
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open
+                        && self.keyboard_modifiers.ctrl =>
+                {
+                    self.world_clock_picker_all_selected = true;
+                    self.world_clock_picker_cursor = self.world_clock_picker_query.chars().count();
+                    redraw = true;
+                }
+
+                Keysym::Left | Keysym::Right
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open =>
+                {
+                    let count = self.world_clock_picker_query.chars().count();
+                    if self.world_clock_picker_all_selected {
+                        self.world_clock_picker_cursor = if event.keysym == Keysym::Left {
+                            0
+                        } else {
+                            count
+                        };
+                        self.world_clock_picker_all_selected = false;
+                    } else if event.keysym == Keysym::Left {
+                        self.world_clock_picker_cursor =
+                            self.world_clock_picker_cursor.saturating_sub(1);
+                    } else {
+                        self.world_clock_picker_cursor =
+                            (self.world_clock_picker_cursor + 1).min(count);
+                    }
+                    redraw = true;
+                }
+
+                Keysym::Home | Keysym::End
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open =>
+                {
+                    self.world_clock_picker_cursor = if event.keysym == Keysym::Home {
+                        0
+                    } else {
+                        self.world_clock_picker_query.chars().count()
+                    };
+                    self.world_clock_picker_all_selected = false;
+                    redraw = true;
+                }
+
+                Keysym::Delete
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open =>
+                {
+                    let mut chars: Vec<char> = self.world_clock_picker_query.chars().collect();
+                    if self.world_clock_picker_all_selected {
+                        chars.clear();
+                        self.world_clock_picker_cursor = 0;
+                        self.world_clock_picker_all_selected = false;
+                        query_changed = true;
+                    } else if self.world_clock_picker_cursor < chars.len() {
+                        chars.remove(self.world_clock_picker_cursor);
+                        query_changed = true;
+                    }
+                    self.world_clock_picker_query = chars.into_iter().collect();
+                    if query_changed {
+                        self.world_clock_picker_selected = 0;
+                    }
+                    redraw = true;
+                }
+
+                Keysym::BackSpace
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open =>
+                {
+                    let mut chars: Vec<char> = self.world_clock_picker_query.chars().collect();
+                    if self.world_clock_picker_all_selected {
+                        chars.clear();
+                        self.world_clock_picker_cursor = 0;
+                        self.world_clock_picker_all_selected = false;
+                        query_changed = true;
+                    } else if self.world_clock_picker_cursor > 0 {
+                        self.world_clock_picker_cursor -= 1;
+                        chars.remove(self.world_clock_picker_cursor);
+                        query_changed = true;
+                    }
+                    self.world_clock_picker_query = chars.into_iter().collect();
+                    if query_changed {
+                        self.world_clock_picker_selected = 0;
+                    }
+                    redraw = true;
+                }
+
+                _ => {
+                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                        && self.world_clock_picker_open
+                        && !self.keyboard_modifiers.ctrl
+                        && !self.keyboard_modifiers.alt
+                    {
+                        if let Some(text) = event.utf8.as_deref() {
+                            let printable: String = text
+                                .chars()
+                                .filter(|character| !character.is_control())
+                                .collect();
+
+                            if !printable.is_empty()
+                                && self.world_clock_picker_query.chars().count() < 64
+                            {
+                                let mut chars: Vec<char> =
+                                    self.world_clock_picker_query.chars().collect();
+                                if self.world_clock_picker_all_selected {
+                                    chars.clear();
+                                    self.world_clock_picker_cursor = 0;
+                                    self.world_clock_picker_all_selected = false;
+                                }
+                                for character in printable.chars() {
+                                    if chars.len() >= 64 {
+                                        break;
+                                    }
+                                    chars.insert(self.world_clock_picker_cursor, character);
+                                    self.world_clock_picker_cursor += 1;
+                                }
+                                self.world_clock_picker_query = chars.into_iter().collect();
+                                self.world_clock_picker_selected = 0;
+                                query_changed = true;
+                                self.world_clock_picker_caret_visible = true;
+                                self.world_clock_picker_caret_last_toggle = Instant::now();
+                                redraw = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if redraw {
+                if self.world_clock_picker_open && query_changed {
+                    self.world_clock_search_status =
+                        if self.world_clock_picker_query.trim().is_empty() {
+                            "Start typing a city or country...".to_owned()
+                        } else {
+                            "Searching...".to_owned()
+                        };
+                    let _ = self
+                        .world_clock_search_request_sender
+                        .send(self.world_clock_picker_query.clone());
+                }
+                self.request_calendar_redraw();
             }
             return;
         }
@@ -3000,6 +3480,73 @@ impl PointerHandler for VantaShell {
 
             // Calendar overlay: month navigation and day selection.
             if is_calendar_surface {
+                if let Some(tab) = render::calendar::tab_hit_test(x, y) {
+                    eprintln!("VANTA_CALENDAR_TAB: selected={tab:?} x={x:.1} y={y:.1}");
+                    self.calendar_tab = tab;
+                    self.request_calendar_redraw();
+                    continue;
+                }
+                if self.calendar_tab == render::calendar::CalendarTab::WorldClock {
+                    let available_count = self.world_clock_search_results.len();
+                    if let Some(action) = render::calendar::world_clock_action_hit_test(
+                        x,
+                        y,
+                        self.world_clock_preferences.cities.len(),
+                        available_count,
+                        self.world_clock_picker_selected,
+                        self.world_clock_picker_open,
+                    ) {
+                        match action {
+                            render::calendar::WorldClockAction::TogglePicker => {
+                                self.world_clock_picker_open = !self.world_clock_picker_open;
+                                self.world_clock_picker_query.clear();
+                                self.world_clock_picker_selected = 0;
+                                self.world_clock_search_results.clear();
+                                self.world_clock_search_status.clear();
+                                if self.world_clock_picker_open {
+                                    self.world_clock_search_status =
+                                        "Start typing a city or country...".to_owned();
+                                }
+                            }
+                            render::calendar::WorldClockAction::Add(row) => {
+                                if let Some(result) =
+                                    self.world_clock_search_results.get(row).cloned()
+                                {
+                                    if self
+                                        .world_clock_preferences
+                                        .add_city(&result.display_name(), &result.timezone)
+                                    {
+                                        if let Err(error) = self.world_clock_preferences.save() {
+                                            eprintln!("vanta-shell: failed to save World Clock cities: {error}");
+                                        }
+                                        let _ = self
+                                            .world_clock_update_sender
+                                            .send(self.world_clock_preferences.cities.clone());
+                                        self.world_clock_picker_open = false;
+                                        self.world_clock_picker_query.clear();
+                                        self.world_clock_picker_selected = 0;
+                                        self.world_clock_search_results.clear();
+                                        self.world_clock_search_status.clear();
+                                    }
+                                }
+                            }
+                            render::calendar::WorldClockAction::Remove(index) => {
+                                self.world_clock_preferences.remove_city(index);
+                                if let Err(error) = self.world_clock_preferences.save() {
+                                    eprintln!(
+                                        "vanta-shell: failed to save World Clock cities: {error}"
+                                    );
+                                }
+                                let _ = self
+                                    .world_clock_update_sender
+                                    .send(self.world_clock_preferences.cities.clone());
+                            }
+                        }
+                        self.request_calendar_redraw();
+                        continue;
+                    }
+                }
+
                 eprintln!(
                     "VANTA_CALENDAR_CLICK: x={x:.1} y={y:.1} month={} year={} hit={:?}",
                     self.calendar_month,

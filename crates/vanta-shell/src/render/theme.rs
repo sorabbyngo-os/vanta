@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-pub const PANEL_HEIGHT: u32 = 40;
+pub const PANEL_HEIGHT: u32 = 36;
 pub const DOCK_HEIGHT: u32 = 60;
 
 #[derive(Debug, Clone, Copy)]

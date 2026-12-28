@@ -45,7 +45,7 @@ impl SessionLockController {
         self.pending_blank_outputs.clear();
 
         if self.outputs.is_empty() {
-            self.phase = SessionLockPhase::FailedClosed;
+            self.fail_closed();
             return false;
         }
 
@@ -70,16 +70,29 @@ impl SessionLockController {
     }
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
-        self.outputs.remove(output);
+        if !self.outputs.remove(output) {
+            return;
+        }
+
         self.blanked_outputs.remove(output);
         self.pending_blank_outputs.remove(output);
 
-        if self.phase == SessionLockPhase::Blanking && self.blanked_outputs == self.outputs {
-            self.phase = if self.outputs.is_empty() {
-                SessionLockPhase::FailedClosed
-            } else {
-                SessionLockPhase::Blanked
-            };
+        match self.phase {
+            SessionLockPhase::Unlocked | SessionLockPhase::FailedClosed => {}
+            SessionLockPhase::Blanking | SessionLockPhase::Blanked => {
+                if self.outputs.is_empty() {
+                    self.fail_closed();
+                } else {
+                    self.phase = if self.blanked_outputs == self.outputs {
+                        SessionLockPhase::Blanked
+                    } else {
+                        SessionLockPhase::Blanking
+                    };
+                }
+            }
+            SessionLockPhase::Locked | SessionLockPhase::Unlocking => {
+                self.fail_closed();
+            }
         }
     }
 
@@ -87,7 +100,14 @@ impl SessionLockController {
         let current: HashSet<Output> = outputs.into_iter().collect();
 
         match self.phase {
-            SessionLockPhase::Unlocked | SessionLockPhase::FailedClosed => {}
+            SessionLockPhase::Unlocked => {}
+            SessionLockPhase::FailedClosed => {
+                self.blanked_outputs
+                    .retain(|output| current.contains(output));
+                self.pending_blank_outputs
+                    .retain(|output| current.contains(output));
+                self.outputs = current;
+            }
             SessionLockPhase::Blanking | SessionLockPhase::Blanked => {
                 if current.is_empty() {
                     self.fail_closed();
@@ -109,6 +129,13 @@ impl SessionLockController {
             SessionLockPhase::Locked | SessionLockPhase::Unlocking => {
                 if current != self.outputs {
                     self.fail_closed();
+
+                    // Track the new topology so every connected output,
+                    // including newly added displays, receives a blank frame.
+                    self.outputs = current.clone();
+                    self.pending_blank_outputs
+                        .retain(|output| current.contains(output));
+                    self.blanked_outputs.clear();
                 }
             }
         }
@@ -118,7 +145,9 @@ impl SessionLockController {
     pub(crate) fn needs_blank_frame(&self, output: &Output) -> bool {
         matches!(
             self.phase,
-            SessionLockPhase::Blanking | SessionLockPhase::Unlocking
+            SessionLockPhase::Blanking
+                | SessionLockPhase::Unlocking
+                | SessionLockPhase::FailedClosed
         ) && self.outputs.contains(output)
             && !self.blanked_outputs.contains(output)
             && !self.pending_blank_outputs.contains(output)
@@ -128,7 +157,9 @@ impl SessionLockController {
     pub(crate) fn queue_blank_frame(&mut self, output: &Output) -> bool {
         if !matches!(
             self.phase,
-            SessionLockPhase::Blanking | SessionLockPhase::Unlocking
+            SessionLockPhase::Blanking
+                | SessionLockPhase::Unlocking
+                | SessionLockPhase::FailedClosed
         ) || !self.outputs.contains(output)
         {
             return false;
@@ -141,7 +172,9 @@ impl SessionLockController {
     pub(crate) fn complete_blank_frame(&mut self, output: &Output) -> bool {
         if !matches!(
             self.phase,
-            SessionLockPhase::Blanking | SessionLockPhase::Unlocking
+            SessionLockPhase::Blanking
+                | SessionLockPhase::Unlocking
+                | SessionLockPhase::FailedClosed
         ) || !self.pending_blank_outputs.remove(output)
         {
             return false;
@@ -189,14 +222,131 @@ impl SessionLockController {
             return false;
         }
 
-        self.outputs.clear();
-        self.blanked_outputs.clear();
+        // Keep the output set until input restoration has succeeded.
+        // If restoration fails, fail_closed() can still reblank every output.
         self.phase = SessionLockPhase::Unlocked;
         true
     }
 
-    pub(crate) fn fail_closed(&mut self) {
+    pub(crate) fn complete_unlock_cleanup(&mut self) -> bool {
+        if self.phase != SessionLockPhase::Unlocked
+            || self.outputs.is_empty()
+            || self.blanked_outputs != self.outputs
+            || !self.pending_blank_outputs.is_empty()
+        {
+            return false;
+        }
+
+        self.outputs.clear();
+        self.blanked_outputs.clear();
+        true
+    }
+
+    pub(crate) fn has_tracked_outputs(&self) -> bool {
+        !self.outputs.is_empty()
+    }
+
+    pub(crate) fn fail_closed(&mut self) -> bool {
+        if self.phase == SessionLockPhase::FailedClosed {
+            return false;
+        }
+
+        self.blanked_outputs.clear();
+        self.pending_blank_outputs
+            .retain(|output| self.outputs.contains(output));
         self.phase = SessionLockPhase::FailedClosed;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionLockController, SessionLockPhase};
+    use smithay::output::{Output, PhysicalProperties, Subpixel};
+
+    fn test_output(name: &str) -> Output {
+        Output::new(
+            name.to_string(),
+            PhysicalProperties {
+                size: (300, 200).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Vanta Test".into(),
+                model: name.to_string(),
+                serial_number: format!("{name}-serial"),
+            },
+        )
+    }
+
+    #[test]
+    fn empty_output_set_fails_closed() {
+        let mut controller = SessionLockController::default();
+
+        assert!(!controller.begin_blanking(std::iter::empty()));
+        assert_eq!(controller.phase(), SessionLockPhase::FailedClosed);
+    }
+
+    #[test]
+    fn failed_closed_rejects_lock_and_unlock_transitions() {
+        let mut controller = SessionLockController::default();
+        controller.fail_closed();
+
+        assert!(!controller.confirm_locked());
+        assert!(!controller.begin_unlock());
+        assert!(!controller.finish_unlock());
+        assert_eq!(controller.phase(), SessionLockPhase::FailedClosed);
+    }
+
+    #[test]
+    fn invalid_unlock_does_not_restore_unlocked_state() {
+        let mut controller = SessionLockController::default();
+
+        assert!(!controller.begin_unlock());
+        assert!(!controller.finish_unlock());
+        assert_eq!(controller.phase(), SessionLockPhase::Unlocked);
+    }
+
+    #[test]
+    fn fail_closed_reports_only_the_first_transition() {
+        let mut controller = SessionLockController::default();
+
+        assert!(controller.fail_closed());
+        assert!(!controller.fail_closed());
+        assert_eq!(controller.phase(), SessionLockPhase::FailedClosed);
+    }
+
+    #[test]
+    fn unlock_cleanup_rejects_missing_output_tracking() {
+        let mut controller = SessionLockController::default();
+
+        assert!(!controller.complete_unlock_cleanup());
+        assert!(!controller.has_tracked_outputs());
+        assert_eq!(controller.phase(), SessionLockPhase::Unlocked);
+    }
+
+    #[test]
+    fn failed_closed_recovery_tracks_reconnected_output() {
+        let mut controller = SessionLockController::default();
+        let original = test_output("Vanta-Test-1");
+        let replacement = test_output("Vanta-Test-2");
+
+        assert!(controller.begin_blanking([original.clone()]));
+        assert!(controller.queue_blank_frame(&original));
+        assert!(controller.complete_blank_frame(&original));
+        assert!(controller.confirm_locked());
+
+        controller.fail_closed();
+        controller.reconcile_outputs(std::iter::empty::<Output>());
+
+        assert_eq!(controller.phase(), SessionLockPhase::FailedClosed);
+        assert!(!controller.has_tracked_outputs());
+
+        controller.reconcile_outputs([replacement.clone()]);
+
+        assert_eq!(controller.phase(), SessionLockPhase::FailedClosed);
+        assert!(controller.tracks_output(&replacement));
+        assert!(controller.needs_blank_frame(&replacement));
+        assert!(controller.queue_blank_frame(&replacement));
+        assert!(!controller.needs_blank_frame(&replacement));
     }
 }
 
@@ -428,6 +578,34 @@ impl Vanta {
     }
 }
 
+impl Vanta {
+    /// Enter the fail-closed state and discard pending lock protocol state.
+    /// Schedule recovery rendering only on the first transition.
+    pub(crate) fn fail_closed_session_lock(&mut self) -> bool {
+        use crate::handlers::session_lock::SessionLockPhase;
+
+        let first_failure = self.session_lock_controller.fail_closed();
+
+        if self.session_lock_controller.phase() == SessionLockPhase::FailedClosed {
+            drop(self.pending_session_locker.take());
+            self.session_lock_resource_id = None;
+            self.session_lock_surfaces.clear();
+
+            if first_failure {
+                if let Some(sender) = self.native_redraw_sender.as_ref() {
+                    if sender.send(()).is_err() {
+                        tracing::error!(
+                            "Failed to schedule fail-closed session-lock recovery redraw"
+                        );
+                    }
+                }
+            }
+        }
+
+        first_failure
+    }
+}
+
 impl SessionLockHandler for Vanta {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
         &mut self.session_lock_state
@@ -471,15 +649,37 @@ impl SessionLockHandler for Vanta {
             .map(|sender| sender.send(()));
 
         if !matches!(redraw_result, Some(Ok(()))) {
-            self.session_lock_controller.fail_closed();
-            self.pending_session_locker.take();
-            self.session_lock_resource_id = None;
-            self.session_lock_surfaces.clear();
+            self.fail_closed_session_lock();
             tracing::error!("Failed to schedule native blank frames for session lock");
         }
     }
 
-    fn unlock(&mut self) {}
+    fn unlock(&mut self) {
+        use crate::handlers::session_lock::SessionLockPhase;
+
+        if self.session_lock_controller.phase() != SessionLockPhase::Locked
+            || !self.session_lock_controller.begin_unlock()
+        {
+            self.fail_closed_session_lock();
+            tracing::error!("Rejected invalid session unlock transition");
+            return;
+        }
+
+        // Keep input inhibited and the display black until every output
+        // acknowledges a fresh blank frame.
+        self.session_lock_surfaces.clear();
+        self.session_lock_resource_id = None;
+
+        let redraw_result = self
+            .native_redraw_sender
+            .as_ref()
+            .map(|sender| sender.send(()));
+
+        if !matches!(redraw_result, Some(Ok(()))) {
+            self.fail_closed_session_lock();
+            tracing::error!("Failed to schedule native blank frames for session unlock");
+        }
+    }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
         // Only surfaces belonging to the selected lock request may be
@@ -492,20 +692,20 @@ impl SessionLockHandler for Vanta {
         }
 
         let Some(output_model) = Output::from_resource(&output) else {
-            self.session_lock_controller.fail_closed();
+            self.fail_closed_session_lock();
             drop(surface);
             return;
         };
 
         if !output_model.owns(&output) || !self.session_lock_controller.tracks_output(&output_model)
         {
-            self.session_lock_controller.fail_closed();
+            self.fail_closed_session_lock();
             drop(surface);
             return;
         }
 
         let Some(geometry) = self.space.output_geometry(&output_model) else {
-            self.session_lock_controller.fail_closed();
+            self.fail_closed_session_lock();
             drop(surface);
             return;
         };
@@ -514,19 +714,19 @@ impl SessionLockHandler for Vanta {
             u32::try_from(geometry.size.w),
             u32::try_from(geometry.size.h),
         ) else {
-            self.session_lock_controller.fail_closed();
+            self.fail_closed_session_lock();
             drop(surface);
             return;
         };
 
         if width == 0 || height == 0 || !surface.alive() {
-            self.session_lock_controller.fail_closed();
+            self.fail_closed_session_lock();
             drop(surface);
             return;
         }
 
         if self.session_lock_surfaces.contains_key(&output_model) {
-            self.session_lock_controller.fail_closed();
+            self.fail_closed_session_lock();
             drop(surface);
             return;
         }
