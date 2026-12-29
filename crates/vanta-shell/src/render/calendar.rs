@@ -32,14 +32,14 @@ pub fn world_clock_action_hit_test(
     }
 
     if picker_open {
-        if (22.0..=418.0).contains(&x) && y >= 208.0 {
-            let relative_y = y - 208.0;
+        if (22.0..=418.0).contains(&x) && y >= 232.0 {
+            let relative_y = y - 232.0;
             let visible_count = available_count.min(5);
             let visible_start = selected
                 .saturating_sub(visible_count / 2)
                 .min(available_count.saturating_sub(visible_count));
-            let row = (relative_y / 62.0) as usize;
-            if row < visible_count && relative_y % 62.0 <= 56.0 {
+            let row = (relative_y / 58.0) as usize;
+            if row < visible_count && relative_y % 58.0 <= 52.0 {
                 return Some(WorldClockAction::Add(visible_start + row));
             }
         }
@@ -266,17 +266,21 @@ pub fn draw(
         if *tab == active_tab {
             canvas.rounded_rect_f(x, 29.0, 46.0, 29.0, 10.0, colors.quick_active);
         }
+        let label = tab.label();
+        let label_width = font.text_width(label, 9.5);
+        let label_x = x + (46.0 - label_width) * 0.5;
+
         font.draw_text(
             canvas,
-            x + 3.0,
+            label_x,
             48.0,
-            tab.label(),
+            label,
             if *tab == active_tab {
                 colors.text
             } else {
                 colors.text_muted
             },
-            8.0,
+            9.5,
         );
     }
 
@@ -364,7 +368,26 @@ pub fn draw(
                     } else {
                         world_clock_search_status
                     };
-                    font.draw_text(canvas, 28.0, 238.0, status, colors.text_muted, 11.0);
+                    font.draw_text(canvas, 28.0, 244.0, status, colors.text_muted, 10.0);
+                } else {
+                    let count_label = format!(
+                        "{} {}",
+                        world_clock_search_results.len(),
+                        if world_clock_search_results.len() == 1 {
+                            "MATCH"
+                        } else {
+                            "MATCHES"
+                        }
+                    );
+                    font.draw_text(canvas, 28.0, 222.0, &count_label, colors.text_muted, 8.0);
+                    font.draw_text(
+                        canvas,
+                        340.0,
+                        222.0,
+                        "↑ ↓  ENTER TO ADD",
+                        colors.text_muted,
+                        7.0,
+                    );
                 }
 
                 let visible_count = world_clock_search_results.len().min(5);
@@ -382,36 +405,56 @@ pub fn draw(
                     .take(5)
                 {
                     let row = index - visible_start;
-                    let y = 208.0 + row as f32 * 62.0;
+                    let y = 232.0 + row as f32 * 58.0;
+                    let selected = index == world_clock_picker_selected;
+
                     canvas.rounded_rect_f(
                         22.0,
                         y,
                         width as f32 - 44.0,
-                        56.0,
-                        10.0,
-                        if index == world_clock_picker_selected {
+                        52.0,
+                        11.0,
+                        if selected {
                             colors.quick_active
                         } else {
                             colors.glass_surface
                         },
                     );
+
+                    if selected {
+                        canvas.rounded_rect_f(22.0, y + 10.0, 3.0, 32.0, 1.5, colors.accent);
+                    }
+
+                    font.draw_text(canvas, 36.0, y + 22.0, &result.city, colors.text, 11.0);
                     font.draw_text(
                         canvas,
                         36.0,
-                        y + 22.0,
-                        &result.display_name(),
-                        colors.text,
-                        11.0,
-                    );
-                    font.draw_text(
-                        canvas,
-                        36.0,
-                        y + 41.0,
+                        y + 40.0,
                         &result.details(),
                         colors.text_muted,
                         8.0,
                     );
-                    font.draw_text(canvas, 394.0, y + 34.0, "+", colors.text, 15.0);
+
+                    canvas.rounded_rect_f(
+                        382.0,
+                        y + 14.0,
+                        26.0,
+                        24.0,
+                        8.0,
+                        if selected {
+                            colors.panel_accent
+                        } else {
+                            colors.glass_highlight
+                        },
+                    );
+                    font.draw_text(
+                        canvas,
+                        390.0,
+                        y + 32.0,
+                        "+",
+                        if selected { colors.text } else { colors.accent },
+                        13.0,
+                    );
                 }
             } else {
                 if world_clocks.is_empty() {
