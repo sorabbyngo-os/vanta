@@ -26,7 +26,6 @@ pub enum NotificationMode {
     Sound,
     #[default]
     Silent,
-    Vibration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1442,9 +1441,8 @@ fn draw_feature_popup(
         }
         ConnectivityPanel::Notifications => {
             let options = [
-                (32.0, "Sound", NotificationMode::Sound),
-                (136.0, "Silent", NotificationMode::Silent),
-                (240.0, "Vibration", NotificationMode::Vibration),
+                (76.0, "Sound", NotificationMode::Sound),
+                (200.0, "Silent", NotificationMode::Silent),
             ];
 
             for (x, label, mode) in options {
@@ -1452,7 +1450,7 @@ fn draw_feature_popup(
                 canvas.rounded_rect_f(
                     x,
                     140.0,
-                    96.0,
+                    104.0,
                     40.0,
                     14.0,
                     if selected {
@@ -1463,7 +1461,7 @@ fn draw_feature_popup(
                 );
                 font.draw_text(
                     canvas,
-                    x + 10.0,
+                    x + 14.0,
                     164.0,
                     label,
                     if selected {
@@ -1478,7 +1476,6 @@ fn draw_feature_popup(
             let status = match notification_mode {
                 NotificationMode::Sound => "Sound alerts enabled.",
                 NotificationMode::Silent => "Visual notification banners only.",
-                NotificationMode::Vibration => "Vibration: haptics backend not available.",
             };
 
             font.draw_text(canvas, 36.0, 210.0, status, colors.text, 9.0);
@@ -2006,16 +2003,11 @@ pub fn hit_test(
                             .clamp(200.0, 1000.0) as u32,
                     ));
                 }
-                if (32.0..128.0).contains(&x) && (140.0..180.0).contains(&y) {
+                if (76.0..180.0).contains(&x) && (140.0..180.0).contains(&y) {
                     return Some(ControlAction::SetNotificationMode(NotificationMode::Sound));
                 }
-                if (136.0..232.0).contains(&x) && (140.0..180.0).contains(&y) {
+                if (200.0..304.0).contains(&x) && (140.0..180.0).contains(&y) {
                     return Some(ControlAction::SetNotificationMode(NotificationMode::Silent));
-                }
-                if (240.0..336.0).contains(&x) && (140.0..180.0).contains(&y) {
-                    return Some(ControlAction::SetNotificationMode(
-                        NotificationMode::Vibration,
-                    ));
                 }
             }
             ConnectivityPanel::Appearance => {}

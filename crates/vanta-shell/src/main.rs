@@ -417,6 +417,12 @@ fn main() {
     )
     .unwrap();
 
+    let notification_preferences = notification_preferences::NotificationPreferences::load();
+    let notification_mode = match notification_preferences.mode.as_str() {
+        "sound" => render::quick_settings::NotificationMode::Sound,
+        _ => render::quick_settings::NotificationMode::Silent,
+    };
+
     let mut shell = VantaShell {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
@@ -543,8 +549,8 @@ fn main() {
         application_grid_keyboard_focused: false,
         application_grid_search_focused: false,
         quick_settings_expanded: render::quick_settings::ConnectivityPanel::None,
-        notification_mode: render::quick_settings::NotificationMode::Silent,
-        notification_preferences: notification_preferences::NotificationPreferences::load(),
+        notification_mode,
+        notification_preferences,
         notification_preferences_dirty: false,
         notification_volume_slider_dragging: false,
         notification_duration_slider_dragging: false,
@@ -2171,6 +2177,21 @@ impl VantaShell {
             Some(render::quick_settings::ControlAction::SetNotificationMode(mode)) => {
                 eprintln!("vanta-shell: notification mode selected: {mode:?}");
                 self.notification_mode = mode;
+
+                if mode == render::quick_settings::NotificationMode::Sound {
+                    notification_audio::play_notification_tone(
+                        self.notification_preferences.volume_percent,
+                        self.notification_preferences.duration_ms,
+                    );
+                }
+
+                self.notification_preferences.mode = match mode {
+                    render::quick_settings::NotificationMode::Sound => "sound",
+                    render::quick_settings::NotificationMode::Silent => "silent",
+                }
+                .to_string();
+                self.notification_preferences_dirty = true;
+                self.save_notification_preferences();
                 self.request_quick_settings_redraw();
             }
             Some(render::quick_settings::ControlAction::OpenKeyboardBacklight) => {

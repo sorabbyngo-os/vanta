@@ -1,9 +1,10 @@
 use std::{env, fs, io, path::PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationPreferences {
     pub volume_percent: u32,
     pub duration_ms: u32,
+    pub mode: String,
 }
 
 impl Default for NotificationPreferences {
@@ -11,6 +12,7 @@ impl Default for NotificationPreferences {
         Self {
             volume_percent: 65,
             duration_ms: 450,
+            mode: "silent".to_string(),
         }
     }
 }
@@ -46,6 +48,10 @@ impl NotificationPreferences {
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(defaults.duration_ms as u64)
                 .clamp(200, 1000) as u32,
+            mode: match value.get("mode").and_then(serde_json::Value::as_str) {
+                Some("sound") => "sound".to_string(),
+                _ => "silent".to_string(),
+            },
         }
     }
 
@@ -57,6 +63,7 @@ impl NotificationPreferences {
         let data = serde_json::to_vec_pretty(&serde_json::json!({
             "volume_percent": self.volume_percent.clamp(0, 100),
             "duration_ms": self.duration_ms.clamp(200, 1000),
+            "mode": self.mode.as_str(),
         }))
         .map_err(io::Error::other)?;
 
