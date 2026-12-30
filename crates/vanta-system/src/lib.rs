@@ -31,6 +31,7 @@ pub struct ServiceInfo {
 
 pub mod bluetooth;
 pub mod bluetooth_events;
+pub mod geolocation;
 pub mod logind;
 pub mod monitor;
 pub mod network;
@@ -205,6 +206,11 @@ impl SystemBus {
 
     pub fn bluetooth_snapshot(&self) -> Result<bluetooth::BluetoothSnapshot, String> {
         zbus::block_on(bluetooth::read_bluetooth_snapshot(&self.connection))
+    }
+
+    /// Read GeoClue2 service state without starting a location client.
+    pub fn geolocation_snapshot(&self) -> Result<geolocation::GeolocationSnapshot, String> {
+        zbus::block_on(geolocation::read_geolocation_snapshot(&self.connection))
     }
 
     pub fn set_bluetooth_adapter_power(

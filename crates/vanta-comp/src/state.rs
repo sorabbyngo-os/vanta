@@ -342,6 +342,7 @@ pub struct Vanta {
     pub(crate) session_lock_state: SessionLockManagerState,
     pub(crate) session_lock_controller: SessionLockController,
     pub(crate) pending_session_locker: Option<SessionLocker>,
+    pub(crate) pending_session_lock_request: bool,
     pub(crate) session_lock_resource_id: Option<ObjectId>,
     pub(crate) session_lock_surfaces: HashMap<Output, LockSurface>,
     pub(crate) session_lock_restore_window: Option<u64>,
@@ -523,6 +524,7 @@ impl Vanta {
             session_lock_state,
             session_lock_controller,
             pending_session_locker: None,
+            pending_session_lock_request: false,
             session_lock_resource_id: None,
             session_lock_surfaces: HashMap::new(),
             session_lock_restore_window: None,
@@ -1347,7 +1349,11 @@ impl Vanta {
     }
 
     /// Validate and execute an IPC action on the compositor thread.
-    pub fn dispatch_ipc_request(&mut self, request: Request) -> Response {
+    pub fn dispatch_ipc_request(
+        &mut self,
+        request: Request,
+        peer_credentials: Option<(i32, u32)>,
+    ) -> Response {
         let request_id = request.request_id;
 
         let response = |status, result| Response {
@@ -1835,6 +1841,65 @@ impl Vanta {
                     ),
                 },
             ),
+
+            Action::RequestSessionLock => {
+                let outputs: Vec<_> = self.space.outputs().cloned().collect();
+                let native_ready = self
+                    .native_renderer_registry
+                    .as_ref()
+                    .is_some_and(|registry| registry.supports_session_lock(&outputs))
+                    && self.native_redraw_sender.is_some();
+
+                if !native_ready {
+                    return response(
+                        RequestStatus::Rejected,
+                        ActionResult::Err {
+                            message: "Screen locking requires a native backend with session-lock-capable outputs".to_owned(),
+                        },
+                    );
+                }
+
+                if !matches!(
+                    self.session_lock_controller.phase(),
+                    crate::handlers::session_lock::SessionLockPhase::Unlocked
+                ) || self.pending_session_lock_request
+                    || self.pending_session_locker.is_some()
+                {
+                    return response(
+                        RequestStatus::Rejected,
+                        ActionResult::Err {
+                            message: "The session is already locking or locked".to_owned(),
+                        },
+                    );
+                }
+
+                self.pending_session_lock_request = true;
+                response(RequestStatus::Completed, ActionResult::Ok)
+            }
+
+            Action::TakeSessionLockRequest => {
+                let authorized = peer_credentials.is_some_and(|credentials| {
+                    self.session_lock_authorization
+                        .lock()
+                        .map(|expected| *expected == Some(credentials))
+                        .unwrap_or(false)
+                });
+
+                if !authorized {
+                    return response(
+                        RequestStatus::Rejected,
+                        ActionResult::Err {
+                            message: "Unauthorized session-lock request consumer".to_owned(),
+                        },
+                    );
+                }
+
+                let requested = std::mem::take(&mut self.pending_session_lock_request);
+                response(
+                    RequestStatus::Completed,
+                    ActionResult::SessionLockRequest { requested },
+                )
+            }
 
             Action::RequestIntent { .. } => response(
                 RequestStatus::Rejected,

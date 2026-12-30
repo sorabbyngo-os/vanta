@@ -85,7 +85,7 @@ fn app_detail(stack: &Stack, app_id: &str, app_name: &str, settings: &Settings, 
 
     let header = GtkBox::new(Orientation::Horizontal, 12);
     let back = Button::with_label("‹  Notifications");
-    back.add_css_class("flat");
+    back.add_css_class("page-back-button");
     let stack_back = stack.clone();
     back.connect_clicked(move |_| stack_back.set_visible_child_name("apps"));
     header.append(&back);

@@ -57,40 +57,26 @@ impl WorldClockSearchWorker {
             .name("vanta-world-clock-search".into())
             .spawn(move || {
                 while let Ok(mut query) = request_receiver.recv() {
+                    eprintln!("VANTA_WORLD_CLOCK_SEARCH: worker received query={query:?}");
+
                     loop {
-                        match request_receiver.recv_timeout(Duration::from_millis(100)) {
-                            Ok(next) => query = next,
-                            Err(mpsc::RecvTimeoutError::Timeout) => break,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        // Coalesce rapid keystrokes and keep only the newest query.
+                        loop {
+                            match request_receiver.recv_timeout(Duration::from_millis(100)) {
+                                Ok(next) => query = next,
+                                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            }
                         }
-                    }
 
-                    let trimmed = query.trim().to_owned();
-                    if trimmed.is_empty() {
-                        if event_sender
-                            .send(WorldClockSearchEvent {
-                                query,
-                                results: Vec::new(),
-                                error: None,
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
-                        break;
-                    }
+                        let trimmed = query.trim().to_owned();
 
-                    match search(&trimmed, &request_receiver) {
-                        SearchOutcome::Complete(result) => {
-                            let (results, error) = match result {
-                                Ok(results) => (results, None),
-                                Err(error) => (Vec::new(), Some(error.to_string())),
-                            };
+                        if trimmed.is_empty() {
                             if event_sender
                                 .send(WorldClockSearchEvent {
                                     query,
-                                    results,
-                                    error,
+                                    results: Vec::new(),
+                                    error: None,
                                 })
                                 .is_err()
                             {
@@ -98,8 +84,50 @@ impl WorldClockSearchWorker {
                             }
                             break;
                         }
-                        SearchOutcome::Superseded(next) => query = next,
-                        SearchOutcome::Disconnected => return,
+
+                        eprintln!(
+                            "VANTA_WORLD_CLOCK_SEARCH: searching latest query={trimmed:?}"
+                        );
+
+                        match search(&trimmed.to_lowercase(), &request_receiver) {
+                            SearchOutcome::Complete(result) => {
+                                let (results, error) = match result {
+                                    Ok(results) => (results, None),
+                                    Err(error) => (Vec::new(), Some(error.to_string())),
+                                };
+
+                                eprintln!(
+                                    "VANTA_WORLD_CLOCK_SEARCH: completed query={trimmed:?} results={} error={:?}",
+                                    results.len(),
+                                    error
+                                );
+
+                                if event_sender
+                                    .send(WorldClockSearchEvent {
+                                        query,
+                                        results,
+                                        error,
+                                    })
+                                    .is_err()
+                                {
+                                    eprintln!(
+                                        "VANTA_WORLD_CLOCK_SEARCH: event receiver disconnected"
+                                    );
+                                    return;
+                                }
+
+                                break;
+                            }
+                            SearchOutcome::Superseded(next) => {
+                                eprintln!(
+                                    "VANTA_WORLD_CLOCK_SEARCH: replacing in-flight query with {next:?}"
+                                );
+                                // Stay in this processing loop. Do not call recv()
+                                // again and lose the newest query.
+                                query = next;
+                            }
+                            SearchOutcome::Disconnected => return,
+                        }
                     }
                 }
             })?;
@@ -113,6 +141,7 @@ fn search(query: &str, requests: &mpsc::Receiver<String>) -> SearchOutcome {
         .args([
             "--fail",
             "--silent",
+            "--compressed",
             "--show-error",
             "--location",
             "--max-time",
@@ -124,7 +153,7 @@ fn search(query: &str, requests: &mpsc::Receiver<String>) -> SearchOutcome {
             "--data-urlencode",
             &format!("name={query}"),
             "--data",
-            "count=100",
+            "count=25",
             "--data",
             "language=en",
             "--data",

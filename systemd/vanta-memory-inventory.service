@@ -1,0 +1,17 @@
+[Unit]
+Description=Vanta installed memory inventory
+After=local-fs.target
+Before=graphical.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+RuntimeDirectory=vanta
+RuntimeDirectoryMode=0755
+UMask=0022
+ExecStart=/usr/libexec/vanta-memory-inventory /run/vanta/installed-memory-bytes
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

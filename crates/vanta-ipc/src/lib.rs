@@ -190,6 +190,11 @@ pub enum Action {
         axis: SplitAxis,
     },
 
+    /// Request that the compositor initiate a secure session lock.
+    RequestSessionLock,
+    /// Retrieve a pending lock request; restricted to the authorized shell.
+    TakeSessionLockRequest,
+
     /// Intent path — executed only after AION mediation.
     RequestIntent {
         text: String,
@@ -281,6 +286,9 @@ pub enum ActionResult {
     OverviewData {
         workspaces: Vec<OverviewWorkspaceInfo>,
         active_index: u32,
+    },
+    SessionLockRequest {
+        requested: bool,
     },
     NeedConfirm {
         reason: String,
@@ -642,6 +650,10 @@ impl Response {
                 | (
                     RequestStatus::Completed,
                     Some(ActionResult::OverviewData { .. })
+                )
+                | (
+                    RequestStatus::Completed,
+                    Some(ActionResult::SessionLockRequest { .. })
                 )
                 | (
                     RequestStatus::Rejected,

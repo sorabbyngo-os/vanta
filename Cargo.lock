@@ -2876,6 +2876,7 @@ dependencies = [
  "pkg-config",
  "png",
  "resvg",
+ "serde",
  "serde_json",
  "smithay-client-toolkit",
  "tiny-skia 0.11.4",

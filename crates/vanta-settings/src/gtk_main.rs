@@ -3,6 +3,7 @@ mod datetime_page;
 mod display_page;
 mod ipc;
 mod language_region_page;
+mod location_services_page;
 mod mouse_touchpad_page;
 mod network_page;
 mod notifications_page;
@@ -724,6 +725,43 @@ window {
     font-size: 12px;
 }
 
+
+/* Back navigation: opaque and visible without hover */
+button.page-back-button {
+    background: #243b59;
+    background-color: #243b59;
+    background-image: none;
+    color: #f4f8ff;
+    border: 1px solid #6688b5;
+    border-radius: 6px;
+    padding: 2px 8px;
+    min-width: 0;
+    min-height: 22px;
+    font-size: 0.82em;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+button.page-back-button label {
+    color: #f4f8ff;
+}
+
+button.page-back-button:hover {
+    background: #31547d;
+    background-color: #31547d;
+    color: #ffffff;
+    border-color: #8db8ed;
+}
+
+button.page-back-button:focus {
+    border: 2px solid #8db8ed;
+    box-shadow: none;
+}
+
+button.page-back-button:active {
+    background: #1b304b;
+    background-color: #1b304b;
+}
 "#;
 
 fn label(text: &str, class: &str) -> Label {
@@ -2072,11 +2110,44 @@ fn build_ui(application: &Application) {
             make_page(title, description, cards)
         };
 
+        let page_content = GtkBox::new(Orientation::Vertical, 0);
+        page_content.set_hexpand(true);
+        page_content.set_vexpand(true);
+
+        if id != "overview" {
+            let back = Button::with_label("‹  Settings");
+            back.set_halign(gtk4::Align::Start);
+            back.add_css_class("page-back-button");
+            back.set_margin_top(10);
+            back.set_margin_start(16);
+            back.set_margin_bottom(6);
+
+            let stack_for_back = stack.clone();
+            let buttons_for_back = navigation_buttons.clone();
+            let page_ids_for_back = navigation_page_ids.clone();
+
+            back.connect_clicked(move |_| {
+                stack_for_back.set_visible_child_name("overview");
+
+                for (index, nav_button) in buttons_for_back.iter().enumerate() {
+                    nav_button.remove_css_class("selected");
+
+                    if page_ids_for_back.get(index).map(String::as_str) == Some("overview") {
+                        nav_button.add_css_class("selected");
+                    }
+                }
+            });
+
+            page_content.append(&back);
+        }
+
+        page_content.append(&page);
+
         let page_scroll = ScrolledWindow::new();
         page_scroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
         page_scroll.set_hexpand(true);
         page_scroll.set_vexpand(true);
-        page_scroll.set_child(Some(&page));
+        page_scroll.set_child(Some(&page_content));
         stack.add_named(&page_scroll, Some(id));
 
         let button = Button::with_label(title);

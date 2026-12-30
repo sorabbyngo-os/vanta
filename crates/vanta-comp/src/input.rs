@@ -467,6 +467,24 @@ impl Vanta {
                                     quick_settings.layer_surface().send_close();
                                 }
                             }
+
+                            // Dismiss the calendar on an outside press without
+                            // consuming the click intended for the underlying surface.
+                            let calendar = layers
+                                .layers()
+                                .find(|layer| layer.namespace() == "vanta-calendar")
+                                .cloned();
+
+                            if let Some(calendar) = calendar {
+                                let inside =
+                                    layers.layer_geometry(&calendar).is_some_and(|geometry| {
+                                        geometry.contains(output_pos.to_i32_round())
+                                    });
+
+                                if !inside {
+                                    calendar.layer_surface().send_close();
+                                }
+                            }
                         }
                     }
 

@@ -1,7 +1,9 @@
 use std::{
     fs,
     io::{self, BufRead, Read, Write},
+    mem::{size_of, MaybeUninit},
     os::{
+        fd::AsRawFd,
         unix::fs::{FileTypeExt, PermissionsExt},
         unix::net::{UnixListener, UnixStream},
     },
@@ -31,6 +33,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 struct IpcMessage {
     request: Request,
     reply: mpsc::SyncSender<Response>,
+    peer_credentials: Option<(i32, u32)>,
 }
 
 enum IpcEvent {
@@ -185,6 +188,7 @@ pub fn start(
     event_loop: &mut EventLoop<Vanta>,
     instance_manager: Arc<InstanceManager>,
     application_catalog: Arc<ApplicationCatalog>,
+    session_lock_authorization: Arc<std::sync::Mutex<Option<(i32, u32)>>>,
 ) -> io::Result<IpcServer> {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -202,6 +206,7 @@ pub fn start(
     listener.set_nonblocking(true)?;
 
     let (sender, receiver) = channel::channel::<IpcEvent>();
+    let _session_lock_authorization = session_lock_authorization;
 
     let launch_worker = LaunchWorker::start(instance_manager, application_catalog, sender.clone())?;
     let launch_sender = launch_worker.sender.clone();
@@ -233,7 +238,8 @@ pub fn start(
                                 }
                             }
                         } else {
-                            let response = state.dispatch_ipc_request(message.request);
+                            let response = state
+                                .dispatch_ipc_request(message.request, message.peer_credentials);
 
                             if let Some(sender) = state.native_redraw_sender.as_ref() {
                                 let _ = sender.send(());
@@ -287,7 +293,30 @@ pub fn start(
     })
 }
 
+fn unix_peer_credentials(stream: &UnixStream) -> Option<(i32, u32)> {
+    let mut credentials = MaybeUninit::<libc::ucred>::zeroed();
+    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            credentials.as_mut_ptr().cast(),
+            &mut length,
+        )
+    };
+
+    if result != 0 || length as usize != size_of::<libc::ucred>() {
+        return None;
+    }
+
+    let credentials = unsafe { credentials.assume_init() };
+    Some((credentials.pid, credentials.uid))
+}
+
 fn handle_client(stream: UnixStream, sender: &channel::Sender<IpcEvent>) {
+    let peer_credentials = unix_peer_credentials(&stream);
     let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(CLIENT_READ_TIMEOUT));
 
@@ -351,6 +380,7 @@ fn handle_client(stream: UnixStream, sender: &channel::Sender<IpcEvent>) {
         .send(IpcEvent::Request(IpcMessage {
             request,
             reply: reply_tx,
+            peer_credentials,
         }))
         .is_err()
     {

@@ -125,6 +125,79 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draw a clipped, antialiased tiny-skia path onto the premultiplied BGRA canvas.
+    /// The temporary pixmap is limited to the supplied clip rectangle.
+    pub fn draw_path(
+        &mut self,
+        path: &tiny_skia::Path,
+        color: u32,
+        stroke_width: Option<f32>,
+        clip: (u32, u32, u32, u32),
+    ) {
+        let (x, y, width, height) = clip;
+        if width == 0 || height == 0 || x >= self.width || y >= self.height {
+            return;
+        }
+
+        let width = width.min(self.width - x);
+        let height = height.min(self.height - y);
+
+        let Some(mut pixmap) = tiny_skia::Pixmap::new(width, height) else {
+            return;
+        };
+
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(
+            ((color >> 16) & 0xFF) as u8,
+            ((color >> 8) & 0xFF) as u8,
+            (color & 0xFF) as u8,
+            ((color >> 24) & 0xFF) as u8,
+        );
+        paint.anti_alias = true;
+
+        let transform = tiny_skia::Transform::from_translate(-(x as f32), -(y as f32));
+
+        if let Some(line_width) = stroke_width {
+            let stroke = tiny_skia::Stroke {
+                width: line_width.max(0.1),
+                line_cap: tiny_skia::LineCap::Round,
+                line_join: tiny_skia::LineJoin::Round,
+                ..tiny_skia::Stroke::default()
+            };
+            pixmap.stroke_path(path, &paint, &stroke, transform, None);
+        } else {
+            pixmap.fill_path(path, &paint, tiny_skia::FillRule::Winding, transform, None);
+        }
+
+        for (pixel_index, source) in pixmap.data().chunks_exact(4).enumerate() {
+            let source_alpha = source[3] as u32;
+            if source_alpha == 0 {
+                continue;
+            }
+
+            let local_x = pixel_index as u32 % width;
+            let local_y = pixel_index as u32 / width;
+            let index = (((y + local_y) * self.width + x + local_x) * 4) as usize;
+            if index + 3 >= self.pixels.len() {
+                continue;
+            }
+
+            let inverse = 255 - source_alpha;
+            self.pixels[index] = (source[2] as u32
+                + (self.pixels[index] as u32 * inverse + 127) / 255)
+                .min(255) as u8;
+            self.pixels[index + 1] = (source[1] as u32
+                + (self.pixels[index + 1] as u32 * inverse + 127) / 255)
+                .min(255) as u8;
+            self.pixels[index + 2] = (source[0] as u32
+                + (self.pixels[index + 2] as u32 * inverse + 127) / 255)
+                .min(255) as u8;
+            self.pixels[index + 3] = (source_alpha
+                + (self.pixels[index + 3] as u32 * inverse + 127) / 255)
+                .min(255) as u8;
+        }
+    }
+
     pub fn fill_rect(&mut self, x: u32, y: u32, width: u32, height: u32, color: u32) {
         let right = x.saturating_add(width).min(self.width);
         let bottom = y.saturating_add(height).min(self.height);

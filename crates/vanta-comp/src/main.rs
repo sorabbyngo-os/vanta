@@ -120,6 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut event_loop,
         Arc::clone(&state.instance_manager),
         Arc::clone(&state.application_catalog),
+        Arc::clone(&state.session_lock_authorization),
     )?;
 
     // Initialize the selected backend. Keep the native session alive for the

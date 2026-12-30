@@ -1,5 +1,8 @@
 //! Vanta shell — top panel and bottom dock via wlr-layer-shell.
 
+mod alarm_preferences;
+mod alarm_ringer;
+mod alarm_worker;
 mod animation;
 mod application_worker;
 mod control_worker;
@@ -11,6 +14,8 @@ mod notification_worker;
 mod power_worker;
 mod render;
 mod storage_worker;
+mod weather_preferences;
+mod weather_worker;
 mod widgets;
 mod world_clock_preferences;
 mod world_clock_search_worker;
@@ -39,6 +44,10 @@ use smithay_client_toolkit::{
         keyboard::KeyboardHandler,
         pointer::{PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT},
         Capability, SeatHandler, SeatState,
+    },
+    session_lock::{
+        SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
+        SessionLockSurfaceConfigure,
     },
     shell::{
         wlr_layer::{
@@ -102,10 +111,16 @@ fn main() {
     let (notification_sender, notification_receiver) = channel::channel();
     let (world_clock_sender, world_clock_receiver) = channel::channel();
     let world_clock_preferences = world_clock_preferences::WorldClockPreferences::load();
+    let alarm_preferences = alarm_preferences::AlarmPreferences::load();
+    let (alarm_sender, alarm_receiver) = channel::channel();
+    let (alarm_update_sender, alarm_update_receiver) = std::sync::mpsc::channel();
     let (world_clock_update_sender, world_clock_update_receiver) = std::sync::mpsc::channel();
     let (world_clock_search_sender, world_clock_search_receiver) = channel::channel();
     let (world_clock_search_request_sender, world_clock_search_request_receiver) =
         std::sync::mpsc::channel();
+    let weather_preferences = weather_preferences::WeatherPreferences::load();
+    let (weather_sender, weather_receiver) = channel::channel();
+    let (weather_command_sender, weather_command_receiver) = std::sync::mpsc::channel();
 
     let (storage_sender, storage_receiver) = channel::channel();
     let (power_sender, power_receiver) = channel::channel();
@@ -155,9 +170,37 @@ fn main() {
     event_loop
         .handle()
         .insert_source(
+            alarm_receiver,
+            |event: channel::Event<alarm_worker::AlarmWorkerEvent>, _, shell| match event {
+                channel::Event::Msg(alarm_worker::AlarmWorkerEvent::Updated(alarms)) => {
+                    shell.alarm_preferences.alarms = alarms;
+                    if let Err(error) = shell.alarm_preferences.save() {
+                        eprintln!("vanta-shell: failed to save alarm state: {error}");
+                    }
+                    shell.request_calendar_redraw();
+                }
+                channel::Event::Msg(alarm_worker::AlarmWorkerEvent::Fired(alarm)) => {
+                    shell.publish_alarm_notification(&alarm);
+                }
+                channel::Event::Closed => {
+                    eprintln!("vanta-shell: Alarm worker channel closed");
+                }
+            },
+        )
+        .expect("Failed to register the Alarm worker channel");
+
+    event_loop
+        .handle()
+        .insert_source(
             world_clock_search_receiver,
             |event: channel::Event<world_clock_search_worker::WorldClockSearchEvent>, _, shell| {
                 if let channel::Event::Msg(event) = event {
+                    eprintln!(
+                        "VANTA_WORLD_CLOCK_SEARCH: event query={:?} results={} error={:?}",
+                        event.query,
+                        event.results.len(),
+                        event.error
+                    );
                     if !shell.world_clock_picker_open
                         || event.query != shell.world_clock_picker_query
                     {
@@ -181,6 +224,45 @@ fn main() {
             },
         )
         .expect("Failed to register the World Clock search channel");
+
+    event_loop
+        .handle()
+        .insert_source(
+            weather_receiver,
+            |event: channel::Event<weather_worker::WeatherWorkerEvent>, _, shell| match event {
+                channel::Event::Msg(weather_worker::WeatherWorkerEvent::Snapshot(snapshot)) => {
+                    shell.weather_snapshot = Some(snapshot);
+                    shell.weather_scroll_offset = 0.0;
+                    shell.weather_status.clear();
+                    shell.request_calendar_redraw();
+                }
+                channel::Event::Msg(weather_worker::WeatherWorkerEvent::Search(event)) => {
+                    if event.query != shell.weather_search_query {
+                        return;
+                    }
+                    shell.weather_search_results = event.results;
+                    shell.weather_search_status = event.error.unwrap_or_else(|| {
+                        if shell.weather_search_results.is_empty()
+                            && !shell.weather_search_query.trim().is_empty()
+                        {
+                            "No matching locations found.".to_owned()
+                        } else {
+                            String::new()
+                        }
+                    });
+                    shell.weather_search_selected = 0;
+                    shell.request_calendar_redraw();
+                }
+                channel::Event::Msg(weather_worker::WeatherWorkerEvent::Status(status)) => {
+                    shell.weather_status = status;
+                    shell.request_calendar_redraw();
+                }
+                channel::Event::Closed => {
+                    eprintln!("vanta-shell: Weather worker channel closed");
+                }
+            },
+        )
+        .expect("Failed to register the Weather worker channel");
 
     event_loop
         .handle()
@@ -245,6 +327,18 @@ fn main() {
         world_clock_search_request_receiver,
     )
     .expect("Failed to start the World Clock search worker");
+    let weather_worker = weather_worker::WeatherWorker::new(
+        weather_sender,
+        weather_preferences.clone(),
+        weather_command_receiver,
+    )
+    .expect("Failed to start the Weather worker");
+    let alarm_worker = alarm_worker::AlarmWorker::new(
+        alarm_sender,
+        alarm_preferences.alarms.clone(),
+        alarm_update_receiver,
+    )
+    .expect("Failed to start the Alarm worker");
     let application_worker = application_worker::ApplicationWorker::new(application_sender)
         .expect("Failed to start the Application worker");
 
@@ -272,6 +366,7 @@ fn main() {
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let layer_shell = LayerShell::bind(&globals, &qh).expect("zwlr_layer_shell_v1");
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
+    let session_lock_state = SessionLockState::new(&globals, &qh);
 
     // Top panel: reserves its height from the workspace.
     let panel_surface = compositor.create_surface(&qh);
@@ -333,6 +428,14 @@ fn main() {
         compositor: compositor.clone(),
         layer_shell,
         shm,
+        session_lock_state,
+        session_lock: None,
+        session_lock_sync_request_id: None,
+        session_lock_requested: false,
+        lock_surfaces: Vec::new(),
+        lock_keyboard_focused: false,
+        lock_password: Vec::new(),
+        lock_status: String::new(),
         font_renderer,
         theme,
         theme_path,
@@ -343,6 +446,39 @@ fn main() {
         calendar_pool: None,
         _world_clock_worker: world_clock_worker,
         _world_clock_search_worker: world_clock_search_worker,
+        _weather_worker: weather_worker,
+        weather_preferences,
+        weather_snapshot: None,
+        weather_scroll_offset: 0.0,
+        weather_status: String::new(),
+        weather_command_sender,
+        weather_search_open: false,
+        weather_search_query: String::new(),
+        weather_search_cursor: 0,
+        weather_search_all_selected: false,
+        weather_search_caret_visible: true,
+        weather_search_selected: 0,
+        weather_search_results: Vec::new(),
+        weather_search_status: String::new(),
+        _alarm_worker: alarm_worker,
+        alarm_preferences,
+        alarm_update_sender,
+        alarm_editor_open: false,
+        alarm_editor_time: String::new(),
+        alarm_editor_label: String::new(),
+        alarm_editor_label_focused: false,
+        alarm_editor_days: 0x7f,
+        alarm_editor_error: String::new(),
+        timer_mode: render::calendar::TimerMode::Countdown,
+        stopwatch_started_at: None,
+        stopwatch_elapsed: Duration::ZERO,
+        stopwatch_laps: Vec::new(),
+        stopwatch_last_displayed_centiseconds: 0,
+        timer_duration_seconds: 300,
+        timer_deadline: None,
+        timer_paused_remaining: None,
+        timer_last_displayed_seconds: 300,
+        timer_completed: false,
         panel_layer: Some(panel_layer),
         dock_layer: Some(dock_layer),
         notification_layer: Some(notification_layer),
@@ -351,6 +487,8 @@ fn main() {
         notification_first_configure: true,
         active_notification: None,
         notification_deadline: None,
+        alarm_ringer: alarm_ringer::AlarmRinger::new(),
+        alarm_active: false,
         notification_opacity: 0.0,
         calendar_layer: None,
         calendar_visible: false,
@@ -456,6 +594,9 @@ fn main() {
         power_snapshot: None,
         power_status: None,
         power_confirmation: None,
+        critical_battery_mode: false,
+        critical_battery_previous_profile: None,
+        critical_battery_profile_pending: None,
         ipc_client,
     };
 
@@ -479,6 +620,7 @@ fn main() {
 
     let mut last_workspace_sync = Instant::now();
     let mut last_application_sync = Instant::now();
+    let mut last_session_lock_sync = Instant::now();
     let mut last_theme_check = Instant::now();
 
     let mut benchmark_render_enabled = std::env::var_os("VANTA_BENCH_RENDER").is_some();
@@ -500,6 +642,19 @@ fn main() {
         if let Err(error) = event_loop.dispatch(Duration::from_millis(16), &mut shell) {
             eprintln!("vanta-shell: Wayland event dispatch failed: {error:?}");
             break;
+        }
+
+        if shell.session_lock_requested {
+            shell.session_lock_requested = false;
+            match shell.session_lock_state.lock(&qh) {
+                Ok(session_lock) => {
+                    shell.session_lock = Some(session_lock);
+                    eprintln!("VANTA_SESSION_LOCK: lock request submitted");
+                }
+                Err(error) => {
+                    eprintln!("VANTA_SESSION_LOCK: failed to submit lock request: {error}");
+                }
+            }
         }
 
         shell.tick_animations();
@@ -601,6 +756,22 @@ fn main() {
             }
         }
 
+        if last_session_lock_sync.elapsed() >= Duration::from_millis(500)
+            && shell.session_lock_sync_request_id.is_none()
+            && !shell.session_lock_requested
+        {
+            match shell.ipc_client.request(Action::TakeSessionLockRequest) {
+                Ok(request_id) => {
+                    shell.session_lock_sync_request_id = Some(request_id);
+                    last_session_lock_sync = Instant::now();
+                }
+                Err(error) => {
+                    eprintln!("vanta-shell: session lock sync failed: {error}");
+                    last_session_lock_sync = Instant::now();
+                }
+            }
+        }
+
         if last_workspace_sync.elapsed() >= Duration::from_secs(1)
             && shell.workspace_sync_request_id.is_none()
         {
@@ -617,6 +788,13 @@ fn main() {
     }
 }
 
+struct LockSurfaceState {
+    surface: SessionLockSurface,
+    pool: SlotPool,
+    width: u32,
+    height: u32,
+}
+
 struct VantaShell {
     registry_state: RegistryState,
     seat_state: SeatState,
@@ -628,6 +806,14 @@ struct VantaShell {
     compositor: CompositorState,
     layer_shell: LayerShell,
     shm: Shm,
+    session_lock_state: SessionLockState,
+    session_lock: Option<SessionLock>,
+    session_lock_sync_request_id: Option<u64>,
+    session_lock_requested: bool,
+    lock_surfaces: Vec<LockSurfaceState>,
+    lock_keyboard_focused: bool,
+    lock_password: Vec<u8>,
+    lock_status: String,
     font_renderer: render::font::FontRenderer,
     theme: render::theme::Theme,
     theme_path: PathBuf,
@@ -639,6 +825,39 @@ struct VantaShell {
     calendar_pool: Option<SlotPool>,
     _world_clock_worker: world_clock_worker::WorldClockWorker,
     _world_clock_search_worker: world_clock_search_worker::WorldClockSearchWorker,
+    _weather_worker: weather_worker::WeatherWorker,
+    weather_preferences: weather_preferences::WeatherPreferences,
+    weather_snapshot: Option<weather_preferences::WeatherSnapshot>,
+    weather_scroll_offset: f64,
+    weather_status: String,
+    weather_command_sender: std::sync::mpsc::Sender<weather_worker::WeatherCommand>,
+    weather_search_open: bool,
+    weather_search_query: String,
+    weather_search_cursor: usize,
+    weather_search_all_selected: bool,
+    weather_search_caret_visible: bool,
+    weather_search_selected: usize,
+    weather_search_results: Vec<weather_worker::WeatherSearchResult>,
+    weather_search_status: String,
+    _alarm_worker: alarm_worker::AlarmWorker,
+    alarm_preferences: alarm_preferences::AlarmPreferences,
+    alarm_update_sender: std::sync::mpsc::Sender<Vec<alarm_preferences::Alarm>>,
+    alarm_editor_open: bool,
+    alarm_editor_time: String,
+    alarm_editor_label: String,
+    alarm_editor_label_focused: bool,
+    alarm_editor_days: u8,
+    alarm_editor_error: String,
+    timer_mode: render::calendar::TimerMode,
+    stopwatch_started_at: Option<Instant>,
+    stopwatch_elapsed: Duration,
+    stopwatch_laps: Vec<Duration>,
+    stopwatch_last_displayed_centiseconds: u64,
+    timer_duration_seconds: u64,
+    timer_deadline: Option<Instant>,
+    timer_paused_remaining: Option<Duration>,
+    timer_last_displayed_seconds: u64,
+    timer_completed: bool,
 
     panel_layer: Option<LayerSurface>,
     dock_layer: Option<LayerSurface>,
@@ -648,6 +867,8 @@ struct VantaShell {
     notification_first_configure: bool,
     active_notification: Option<vanta_notifications::NotificationData>,
     notification_deadline: Option<Instant>,
+    alarm_ringer: alarm_ringer::AlarmRinger,
+    alarm_active: bool,
     notification_opacity: f32,
     calendar_layer: Option<LayerSurface>,
     calendar_visible: bool,
@@ -725,6 +946,9 @@ struct VantaShell {
     power_snapshot: Option<vanta_system::power::PowerSnapshot>,
     power_status: Option<String>,
     power_confirmation: Option<vanta_system::power::PowerAction>,
+    critical_battery_mode: bool,
+    critical_battery_previous_profile: Option<String>,
+    critical_battery_profile_pending: Option<String>,
     volume_slider_dragging: bool,
     last_volume_slider_percent: Option<u32>,
     output_volume_slider_dragging: bool,
@@ -953,6 +1177,62 @@ impl VantaShell {
         }
     }
 
+    fn publish_alarm_notification(&mut self, alarm: &alarm_preferences::Alarm) {
+        self.alarm_ringer
+            .start(self.notification_preferences.volume_percent);
+
+        self.alarm_active = true;
+
+        let now = Instant::now();
+        let notification = vanta_notifications::NotificationData {
+            id: u32::MAX,
+            app_name: "Vanta Alarm".into(),
+            app_icon: "alarm-clock".into(),
+            summary: alarm.label.clone(),
+            body: format!(
+                "Alarm at {} — press a key or click to stop",
+                alarm.time_text()
+            ),
+            actions: Vec::new(),
+        };
+
+        self.calendar_notifications.push_front(notification.clone());
+        self.calendar_notifications.truncate(25);
+
+        if self.calendar_visible {
+            self.request_calendar_redraw();
+        }
+
+        self.active_notification = Some(notification);
+        self.notification_deadline = Some(now + Duration::from_secs(60));
+
+        let opacity = self.animation_manager.retarget(
+            animation::AnimationId::NotificationOpacity,
+            self.notification_opacity,
+            1.0,
+            now,
+            Duration::from_millis(180),
+            animation::Easing::EaseOutCubic,
+        );
+
+        self.notification_opacity = opacity;
+        self.draw_notification_banner();
+
+        eprintln!("vanta-shell: Vanta alarm banner displayed: {}", alarm.label);
+    }
+
+    fn dismiss_alarm_if_awake(&mut self) {
+        if !self.alarm_active {
+            return;
+        }
+
+        self.alarm_active = false;
+        self.alarm_ringer.stop();
+        self.notification_deadline = Some(Instant::now() + Duration::from_secs(5));
+
+        eprintln!("vanta-shell: alarm dismissed by user input");
+    }
+
     fn handle_notification_event(&mut self, event: vanta_notifications::NotificationEvent) {
         match event {
             vanta_notifications::NotificationEvent::Added(notification) => {
@@ -1021,9 +1301,183 @@ impl VantaShell {
         }
     }
 
+    fn timer_remaining_seconds(&self) -> u64 {
+        let remaining = if let Some(deadline) = self.timer_deadline {
+            deadline.saturating_duration_since(Instant::now())
+        } else if let Some(paused) = self.timer_paused_remaining {
+            paused
+        } else if self.timer_completed {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(self.timer_duration_seconds)
+        };
+
+        remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0)
+    }
+
+    fn stopwatch_elapsed_millis(&self, now: Instant) -> u64 {
+        let elapsed = self.stopwatch_elapsed
+            + self
+                .stopwatch_started_at
+                .map(|started| now.saturating_duration_since(started))
+                .unwrap_or(Duration::ZERO);
+        elapsed.as_millis().min(u64::MAX as u128) as u64
+    }
+
+    fn handle_timer_action(&mut self, action: render::calendar::TimerAction) {
+        use render::calendar::TimerAction;
+
+        match action {
+            TimerAction::SwitchMode(mode) => self.timer_mode = mode,
+            TimerAction::StopwatchStartPause => {
+                let now = Instant::now();
+                if let Some(started) = self.stopwatch_started_at.take() {
+                    self.stopwatch_elapsed += now.saturating_duration_since(started);
+                } else {
+                    self.stopwatch_started_at = Some(now);
+                }
+                self.stopwatch_last_displayed_centiseconds =
+                    self.stopwatch_elapsed_millis(now) / 10;
+            }
+            TimerAction::StopwatchLap => {
+                if self.stopwatch_started_at.is_some() {
+                    let elapsed =
+                        Duration::from_millis(self.stopwatch_elapsed_millis(Instant::now()));
+                    self.stopwatch_laps.push(elapsed);
+                    if self.stopwatch_laps.len() > 100 {
+                        self.stopwatch_laps.remove(0);
+                    }
+                }
+            }
+            TimerAction::StopwatchReset => {
+                self.stopwatch_started_at = None;
+                self.stopwatch_elapsed = Duration::ZERO;
+                self.stopwatch_laps.clear();
+                self.stopwatch_last_displayed_centiseconds = 0;
+            }
+            TimerAction::AdjustHours(delta) => self.adjust_timer_duration(delta * 3600),
+            TimerAction::AdjustMinutes(delta) => self.adjust_timer_duration(delta * 60),
+            TimerAction::AdjustSeconds(delta) => self.adjust_timer_duration(delta),
+            TimerAction::StartPause => {
+                let now = Instant::now();
+
+                if let Some(deadline) = self.timer_deadline.take() {
+                    self.timer_paused_remaining = Some(deadline.saturating_duration_since(now));
+                } else if let Some(remaining) = self.timer_paused_remaining.take() {
+                    self.timer_deadline = Some(now + remaining);
+                } else if self.timer_duration_seconds > 0 {
+                    self.timer_completed = false;
+                    self.timer_deadline =
+                        Some(now + Duration::from_secs(self.timer_duration_seconds));
+                }
+
+                self.timer_last_displayed_seconds = self.timer_remaining_seconds();
+            }
+            TimerAction::Reset => {
+                self.timer_deadline = None;
+                self.timer_paused_remaining = None;
+                self.timer_completed = false;
+                self.timer_last_displayed_seconds = self.timer_duration_seconds;
+            }
+        }
+    }
+
+    fn adjust_timer_duration(&mut self, delta: i64) {
+        if self.timer_deadline.is_some() {
+            return;
+        }
+
+        let current = if let Some(paused) = self.timer_paused_remaining {
+            paused.as_secs()
+        } else {
+            self.timer_duration_seconds
+        };
+
+        let adjusted = if delta < 0 {
+            current.saturating_sub(delta.unsigned_abs())
+        } else {
+            current.saturating_add(delta as u64)
+        }
+        .min(359_999);
+
+        self.timer_duration_seconds = adjusted;
+        self.timer_paused_remaining = None;
+        self.timer_completed = false;
+        self.timer_last_displayed_seconds = adjusted;
+    }
+
+    fn tick_timer(&mut self, now: Instant) {
+        if self.stopwatch_started_at.is_some() {
+            let centiseconds = self.stopwatch_elapsed_millis(now) / 10;
+            if centiseconds != self.stopwatch_last_displayed_centiseconds {
+                self.stopwatch_last_displayed_centiseconds = centiseconds;
+                if self.timer_mode == render::calendar::TimerMode::Stopwatch {
+                    self.request_calendar_redraw();
+                }
+            }
+        }
+
+        let Some(deadline) = self.timer_deadline else {
+            return;
+        };
+
+        let remaining = deadline.saturating_duration_since(now);
+        let displayed = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+
+        if now >= deadline {
+            self.timer_deadline = None;
+            self.timer_paused_remaining = None;
+            self.timer_completed = true;
+            self.timer_last_displayed_seconds = 0;
+            self.request_calendar_redraw();
+            self.publish_timer_notification();
+        } else if displayed != self.timer_last_displayed_seconds {
+            self.timer_last_displayed_seconds = displayed;
+            self.request_calendar_redraw();
+        }
+    }
+
+    fn publish_timer_notification(&mut self) {
+        let now = Instant::now();
+        let notification = vanta_notifications::NotificationData {
+            id: u32::MAX - 1,
+            app_name: "Vanta Timer".into(),
+            app_icon: "timer".into(),
+            summary: "Timer complete".into(),
+            body: "Your countdown has finished.".into(),
+            actions: Vec::new(),
+        };
+
+        self.calendar_notifications.push_front(notification.clone());
+        self.calendar_notifications.truncate(25);
+        self.request_calendar_redraw();
+
+        // Never replace or shorten an active alarm notification.
+        if self.alarm_active {
+            eprintln!("vanta-shell: timer completed while alarm is active");
+            return;
+        }
+
+        self.active_notification = Some(notification);
+        self.notification_deadline = Some(now + Duration::from_secs(5));
+
+        let opacity = self.animation_manager.retarget(
+            animation::AnimationId::NotificationOpacity,
+            self.notification_opacity,
+            1.0,
+            now,
+            Duration::from_millis(180),
+            animation::Easing::EaseOutCubic,
+        );
+        self.notification_opacity = opacity;
+        self.draw_notification_banner();
+
+        eprintln!("vanta-shell: countdown timer completed");
+    }
+
     fn tick_animations(&mut self) {
         if self.calendar_visible
-            && self.world_clock_picker_open
+            && (self.world_clock_picker_open || self.alarm_editor_open)
             && self.world_clock_picker_caret_last_toggle.elapsed() >= Duration::from_millis(500)
         {
             self.world_clock_picker_caret_visible = !self.world_clock_picker_caret_visible;
@@ -1031,6 +1485,7 @@ impl VantaShell {
             self.request_calendar_redraw();
         }
         let now = Instant::now();
+        self.tick_timer(now);
 
         let expired = self
             .notification_deadline
@@ -1038,6 +1493,10 @@ impl VantaShell {
 
         if expired {
             self.notification_deadline = None;
+            if self.alarm_active {
+                self.alarm_active = false;
+                self.alarm_ringer.stop();
+            }
 
             if self.active_notification.is_some() {
                 let opacity = self.animation_manager.retarget(
@@ -1222,6 +1681,119 @@ impl VantaShell {
                         || previous.capabilities.reboot != snapshot.capabilities.reboot
                 });
 
+                let battery_percentage = snapshot
+                    .batteries
+                    .iter()
+                    .filter(|battery| {
+                        battery.present
+                            && battery.state == vanta_system::power::BatteryState::Discharging
+                    })
+                    .map(|battery| battery.percentage)
+                    .filter(|percentage| {
+                        percentage.is_finite() && (0.0..=100.0).contains(percentage)
+                    })
+                    .reduce(f64::min);
+
+                let discharging_on_battery = snapshot.on_battery && battery_percentage.is_some();
+                let charging = snapshot.batteries.iter().any(|battery| {
+                    battery.present
+                        && matches!(
+                            battery.state,
+                            vanta_system::power::BatteryState::Charging
+                                | vanta_system::power::BatteryState::FullyCharged
+                                | vanta_system::power::BatteryState::PendingCharge
+                        )
+                });
+                let recovered = !snapshot.on_battery
+                    || charging
+                    || battery_percentage.is_some_and(|percentage| percentage >= 7.0);
+
+                if self.critical_battery_mode {
+                    if self.critical_battery_profile_pending.is_none() {
+                        let active_profile = snapshot
+                            .profiles
+                            .as_ref()
+                            .map(|profiles| profiles.active_profile.as_str());
+
+                        if recovered {
+                            if let Some(active_profile) = active_profile {
+                                if active_profile == "power-saver" {
+                                    if let Some(previous) =
+                                        self.critical_battery_previous_profile.clone()
+                                    {
+                                        if previous != "power-saver" {
+                                            self.critical_battery_profile_pending =
+                                                Some(previous.clone());
+
+                                            if let Err(error) =
+                                                self.power_worker.set_profile(previous.clone())
+                                            {
+                                                self.critical_battery_profile_pending = None;
+                                                self.power_status = Some(format!(
+                                                    "Could not restore power profile; retrying: {error}"
+                                                ));
+                                            }
+                                        } else {
+                                            self.critical_battery_mode = false;
+                                        }
+                                    } else {
+                                        self.critical_battery_mode = false;
+                                    }
+                                } else {
+                                    self.critical_battery_mode = false;
+                                    self.critical_battery_previous_profile = None;
+                                }
+
+                                eprintln!("vanta-shell: critical battery saver recovery detected");
+                            }
+                        } else if active_profile.is_some_and(|profile| profile != "power-saver") {
+                            // A profile change made outside Vanta takes precedence.
+                            self.critical_battery_mode = false;
+                            self.critical_battery_previous_profile = None;
+                            eprintln!(
+                                "vanta-shell: critical battery saver cancelled after profile change"
+                            );
+                        }
+                    }
+                } else if discharging_on_battery
+                    && battery_percentage.is_some_and(|percentage| percentage <= 5.0)
+                    && self.critical_battery_profile_pending.is_none()
+                {
+                    if let Some(profiles) = snapshot.profiles.as_ref() {
+                        let supports_power_saver = profiles
+                            .profiles
+                            .iter()
+                            .any(|profile| profile.name == "power-saver");
+
+                        if supports_power_saver {
+                            let previous = profiles.active_profile.clone();
+                            self.critical_battery_previous_profile =
+                                (previous != "power-saver").then_some(previous);
+
+                            self.critical_battery_mode = true;
+                            eprintln!(
+                                "vanta-shell: critical battery saver activated at {:.1}%",
+                                battery_percentage.unwrap_or_default()
+                            );
+
+                            if profiles.active_profile != "power-saver" {
+                                self.critical_battery_profile_pending =
+                                    Some("power-saver".to_string());
+
+                                if let Err(error) =
+                                    self.power_worker.set_profile("power-saver".to_string())
+                                {
+                                    self.critical_battery_profile_pending = None;
+                                    self.critical_battery_mode = false;
+                                    self.critical_battery_previous_profile = None;
+                                    self.power_status =
+                                        Some(format!("Could not enable battery saver: {error}"));
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let status_cleared = self.power_status.take().is_some();
                 self.power_snapshot = Some(snapshot);
 
@@ -1233,6 +1805,30 @@ impl VantaShell {
             }
             power_worker::PowerEvent::ActionFailed { action, error } => {
                 self.power_status = Some(format!("{action:?} failed: {error}"));
+                true
+            }
+            power_worker::PowerEvent::ProfileSetCompleted(profile) => {
+                if self.critical_battery_profile_pending.as_deref() == Some(profile.as_str()) {
+                    self.critical_battery_profile_pending = None;
+                    if profile != "power-saver" {
+                        self.critical_battery_mode = false;
+                        self.critical_battery_previous_profile = None;
+                    }
+                }
+                eprintln!("vanta-shell: power profile set to {profile}");
+                true
+            }
+            power_worker::PowerEvent::ProfileSetFailed { profile, error } => {
+                if self.critical_battery_profile_pending.as_deref() == Some(profile.as_str()) {
+                    self.critical_battery_profile_pending = None;
+
+                    if profile == "power-saver" {
+                        self.critical_battery_mode = false;
+                        self.critical_battery_previous_profile = None;
+                    }
+                }
+                self.power_status = Some(format!("Could not set {profile} profile: {error}"));
+                eprintln!("vanta-shell: power profile change failed: {error}");
                 true
             }
             power_worker::PowerEvent::Unavailable(error) => {
@@ -1269,6 +1865,9 @@ impl VantaShell {
         }
         if self.application_sync_request_id == Some(event.request_id) {
             self.application_sync_request_id = None;
+        }
+        if self.session_lock_sync_request_id == Some(event.request_id) {
+            self.session_lock_sync_request_id = None;
         }
 
         let dock_request = self
@@ -1347,6 +1946,12 @@ impl VantaShell {
                     );
                     if let Some((application_id, DockActivationStage::Activate)) = dock_request {
                         self.launch_dock_application(&application_id);
+                    }
+                }
+
+                Some(ActionResult::SessionLockRequest { requested }) => {
+                    if requested {
+                        self.session_lock_requested = true;
                     }
                 }
 
@@ -1761,6 +2366,8 @@ impl VantaShell {
         self.calendar_tab = render::calendar::CalendarTab::Calendar;
         self.world_clock_picker_open = false;
         self.world_clock_picker_query.clear();
+        self.world_clock_picker_cursor = 0;
+        self.world_clock_picker_all_selected = false;
         self.world_clock_picker_selected = 0;
         self.world_clock_search_results.clear();
         self.world_clock_search_status.clear();
@@ -1803,6 +2410,112 @@ impl VantaShell {
         self.calendar_visible = true;
     }
 
+    fn open_alarm_editor(&mut self) {
+        self.alarm_editor_time.clear();
+        self.alarm_editor_label.clear();
+        self.alarm_editor_label_focused = false;
+        self.alarm_editor_days = 0x7f;
+        self.alarm_editor_error.clear();
+        self.alarm_editor_open = true;
+        self.world_clock_picker_caret_visible = true;
+        self.world_clock_picker_caret_last_toggle = Instant::now();
+        self.request_calendar_redraw();
+    }
+
+    fn sync_alarm_preferences(&mut self) {
+        if let Err(error) = self.alarm_preferences.save() {
+            eprintln!("vanta-shell: failed to save alarms: {error}");
+        }
+        let _ = self
+            .alarm_update_sender
+            .send(self.alarm_preferences.alarms.clone());
+        self.request_calendar_redraw();
+    }
+
+    fn save_alarm_editor(&mut self) {
+        let Some((hour, minute)) = self.alarm_editor_time.split_once(':') else {
+            self.alarm_editor_error = "Enter a time as HH:MM.".to_owned();
+            self.request_calendar_redraw();
+            return;
+        };
+        let (Ok(hour), Ok(minute)) = (hour.parse::<u8>(), minute.parse::<u8>()) else {
+            self.alarm_editor_error = "Enter a valid 24-hour time.".to_owned();
+            self.request_calendar_redraw();
+            return;
+        };
+        if hour >= 24 || minute >= 60 || self.alarm_editor_label.trim().is_empty() {
+            self.alarm_editor_error = "Check the time and enter a label.".to_owned();
+            self.request_calendar_redraw();
+            return;
+        }
+        if self
+            .alarm_preferences
+            .add_with_days(
+                hour,
+                minute,
+                &self.alarm_editor_label,
+                self.alarm_editor_days,
+            )
+            .is_none()
+        {
+            self.alarm_editor_error = "Alarm limit reached (12) or label too long.".to_owned();
+            self.request_calendar_redraw();
+            return;
+        }
+        self.alarm_editor_open = false;
+        self.sync_alarm_preferences();
+    }
+
+    fn handle_alarm_editor_key(
+        &mut self,
+        event: &smithay_client_toolkit::seat::keyboard::KeyEvent,
+    ) {
+        use smithay_client_toolkit::seat::keyboard::Keysym;
+
+        match event.keysym {
+            Keysym::Escape => self.alarm_editor_open = false,
+            Keysym::Tab => self.alarm_editor_label_focused = !self.alarm_editor_label_focused,
+            Keysym::Return | Keysym::KP_Enter => {
+                self.save_alarm_editor();
+                return;
+            }
+            Keysym::BackSpace => {
+                if self.alarm_editor_label_focused {
+                    self.alarm_editor_label.pop();
+                } else {
+                    self.alarm_editor_time.pop();
+                }
+            }
+            Keysym::a if self.keyboard_modifiers.ctrl => {
+                if self.alarm_editor_label_focused {
+                    self.alarm_editor_label.clear();
+                } else {
+                    self.alarm_editor_time.clear();
+                }
+            }
+            _ if !self.keyboard_modifiers.ctrl && !self.keyboard_modifiers.alt => {
+                if let Some(text) = event.utf8.as_deref() {
+                    for character in text.chars().filter(|c| !c.is_control()) {
+                        if self.alarm_editor_label_focused {
+                            if self.alarm_editor_label.chars().count() < 48 {
+                                self.alarm_editor_label.push(character);
+                            }
+                        } else if (character.is_ascii_digit() || character == ':')
+                            && self.alarm_editor_time.len() < 5
+                        {
+                            self.alarm_editor_time.push(character);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.alarm_editor_error.clear();
+        self.world_clock_picker_caret_visible = true;
+        self.world_clock_picker_caret_last_toggle = Instant::now();
+        self.request_calendar_redraw();
+    }
+
     fn close_calendar(&mut self) {
         if !self.calendar_visible {
             return;
@@ -1816,6 +2529,131 @@ impl VantaShell {
         self.calendar_keyboard_focused = false;
         self.calendar_entrance = 0.0;
         self.calendar_pool = None;
+    }
+
+    fn draw_lock_surfaces(&mut self) {
+        let font = &self.font_renderer;
+        let theme = &self.theme;
+        let password_len = std::str::from_utf8(&self.lock_password)
+            .map(|value| value.chars().count())
+            .unwrap_or(0);
+        let masked = "•".repeat(password_len.min(64));
+        let status = self.lock_status.clone();
+
+        for state in &mut self.lock_surfaces {
+            let (width, height) = (state.width, state.height);
+            if width == 0 || height == 0 {
+                continue;
+            }
+
+            let stride = (width * 4) as i32;
+            let (buffer, pixels) = match state.pool.create_buffer(
+                width as i32,
+                height as i32,
+                stride,
+                wl_shm::Format::Argb8888,
+            ) {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!("VANTA_SESSION_LOCK: redraw buffer allocation failed: {error}");
+                    continue;
+                }
+            };
+
+            {
+                let mut canvas = render::primitives::Canvas::new(pixels, width, height);
+                canvas.clear(0xFF101722);
+
+                let card_width = width.min(520);
+                let card_height = 300.min(height.saturating_sub(32));
+                let x = width.saturating_sub(card_width) / 2;
+                let y = height.saturating_sub(card_height) / 2;
+
+                canvas.rounded_rect(x, y, card_width, card_height, 22, theme.dock);
+                canvas.rounded_rect(
+                    x + 1,
+                    y + 1,
+                    card_width.saturating_sub(2),
+                    card_height.saturating_sub(2),
+                    21,
+                    theme.border,
+                );
+
+                let center = x as f32 + card_width as f32 / 2.0;
+                let title = "Vanta";
+                let title_width = title.chars().count() as f32 * 22.0;
+                font.draw_text(
+                    &mut canvas,
+                    center - title_width / 2.0,
+                    y as f32 + 76.0,
+                    title,
+                    theme.text,
+                    36.0,
+                );
+
+                let subtitle = "Your session is locked";
+                let subtitle_width = subtitle.chars().count() as f32 * 8.0;
+                font.draw_text(
+                    &mut canvas,
+                    center - subtitle_width / 2.0,
+                    y as f32 + 112.0,
+                    subtitle,
+                    theme.text_muted,
+                    14.0,
+                );
+
+                let field_x = x + 36;
+                let field_y = y + 145;
+                let field_width = card_width.saturating_sub(72);
+                canvas.rounded_rect(field_x, field_y, field_width, 48, 10, theme.surface);
+
+                let visible_mask = if masked.is_empty() {
+                    "Enter your password"
+                } else {
+                    &masked
+                };
+                font.draw_text(
+                    &mut canvas,
+                    field_x as f32 + 16.0,
+                    field_y as f32 + 30.0,
+                    visible_mask,
+                    if masked.is_empty() {
+                        theme.text_muted
+                    } else {
+                        theme.text
+                    },
+                    16.0,
+                );
+
+                if !status.is_empty() {
+                    let status_width = status.chars().count() as f32 * 7.0;
+                    font.draw_text(
+                        &mut canvas,
+                        center - status_width / 2.0,
+                        y as f32 + 238.0,
+                        &status,
+                        theme.text_muted,
+                        12.0,
+                    );
+                }
+            }
+
+            let surface = state.surface.wl_surface();
+            surface.damage_buffer(0, 0, width as i32, height as i32);
+            if buffer.attach_to(surface).is_ok() {
+                surface.commit();
+            }
+        }
+    }
+
+    fn clear_lock_password(&mut self) {
+        for byte in &mut self.lock_password {
+            unsafe {
+                std::ptr::write_volatile(byte, 0);
+            }
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        self.lock_password.clear();
     }
 
     fn request_calendar_redraw(&mut self) {
@@ -1836,6 +2674,15 @@ impl VantaShell {
         if self.calendar_first_configure {
             return;
         }
+        let timer_remaining_seconds = self.timer_remaining_seconds();
+        let timer_mode = self.timer_mode;
+        let stopwatch_elapsed_ms = self.stopwatch_elapsed_millis(Instant::now());
+        let stopwatch_running = self.stopwatch_started_at.is_some();
+        let stopwatch_laps_ms: Vec<u64> = self
+            .stopwatch_laps
+            .iter()
+            .map(|lap| lap.as_millis().min(u64::MAX as u128) as u64)
+            .collect();
         let Some(layer) = self.calendar_layer.as_ref() else {
             return;
         };
@@ -1875,6 +2722,14 @@ impl VantaShell {
                 self.calendar_entrance,
                 &notifications,
                 &self.world_clocks,
+                &self.alarm_preferences.alarms,
+                self.alarm_editor_open,
+                &self.alarm_editor_time,
+                &self.alarm_editor_label,
+                self.alarm_editor_label_focused,
+                self.alarm_editor_days,
+                self.world_clock_picker_caret_visible,
+                &self.alarm_editor_error,
                 &self.world_clock_preferences.cities,
                 self.world_clock_picker_open,
                 &self.world_clock_picker_query,
@@ -1884,6 +2739,25 @@ impl VantaShell {
                 self.world_clock_picker_selected,
                 &self.world_clock_search_results,
                 &self.world_clock_search_status,
+                self.weather_snapshot.as_ref(),
+                self.weather_scroll_offset,
+                &self.weather_status,
+                self.weather_search_open,
+                &self.weather_search_query,
+                self.weather_search_cursor,
+                self.weather_search_all_selected,
+                self.weather_search_caret_visible,
+                self.weather_search_selected,
+                &self.weather_search_results,
+                &self.weather_search_status,
+                timer_mode,
+                stopwatch_elapsed_ms,
+                stopwatch_running,
+                &stopwatch_laps_ms,
+                self.timer_duration_seconds,
+                timer_remaining_seconds,
+                self.timer_deadline.is_some(),
+                self.timer_paused_remaining.is_some(),
                 &self.theme,
             );
         }
@@ -2578,6 +3452,10 @@ impl KeyboardHandler for VantaShell {
         _: &[u32],
         _: &[smithay_client_toolkit::seat::keyboard::Keysym],
     ) {
+        self.lock_keyboard_focused = self
+            .lock_surfaces
+            .iter()
+            .any(|state| surface == state.surface.wl_surface());
         self.application_grid_keyboard_focused = self
             .application_grid_layer
             .as_ref()
@@ -2600,6 +3478,13 @@ impl KeyboardHandler for VantaShell {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
+        if self
+            .lock_surfaces
+            .iter()
+            .any(|state| surface == state.surface.wl_surface())
+        {
+            self.lock_keyboard_focused = false;
+        }
         if self
             .application_grid_layer
             .as_ref()
@@ -2627,15 +3512,76 @@ impl KeyboardHandler for VantaShell {
     ) {
         use smithay_client_toolkit::seat::keyboard::Keysym;
 
-        if self.calendar_keyboard_focused && self.calendar_visible {
+        if self.session_lock.is_some() || !self.lock_surfaces.is_empty() {
+            if self.lock_keyboard_focused {
+                match event.keysym {
+                    Keysym::BackSpace => {
+                        if let Ok(value) = std::str::from_utf8(&self.lock_password) {
+                            let mut end = value.len();
+                            while end > 0 {
+                                end -= 1;
+                                if value.is_char_boundary(end) {
+                                    break;
+                                }
+                            }
+                            self.lock_password.truncate(end);
+                        } else {
+                            self.clear_lock_password();
+                        }
+                        self.lock_status.clear();
+                        self.draw_lock_surfaces();
+                    }
+                    Keysym::Return | Keysym::KP_Enter => {
+                        self.lock_status = "Password verification is not configured yet".to_owned();
+                        self.draw_lock_surfaces();
+                    }
+                    _ => {
+                        if !self.keyboard_modifiers.ctrl
+                            && !self.keyboard_modifiers.alt
+                            && !self.keyboard_modifiers.logo
+                        {
+                            if let Some(text) = event.utf8.as_deref() {
+                                for character in text.chars().filter(|ch| !ch.is_control()) {
+                                    let mut encoded = [0u8; 4];
+                                    let bytes = character.encode_utf8(&mut encoded).as_bytes();
+                                    if self.lock_password.len() + bytes.len() <= 256 {
+                                        self.lock_password.extend_from_slice(bytes);
+                                        self.lock_status.clear();
+                                    }
+                                }
+                                self.draw_lock_surfaces();
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        self.dismiss_alarm_if_awake();
+
+        if self.calendar_visible && (self.calendar_keyboard_focused || self.alarm_editor_open) {
+            if self.alarm_editor_open {
+                self.handle_alarm_editor_key(&event);
+                return;
+            }
+
             let mut redraw = false;
             let mut query_changed = false;
 
             match event.keysym {
                 Keysym::Escape => {
-                    if self.world_clock_picker_open {
+                    if self.weather_search_open {
+                        self.weather_search_open = false;
+                        self.weather_search_query.clear();
+                        self.weather_search_results.clear();
+                        self.weather_search_status.clear();
+                        redraw = true;
+                    } else if self.world_clock_picker_open {
                         self.world_clock_picker_open = false;
                         self.world_clock_picker_query.clear();
+                        self.world_clock_picker_cursor = 0;
+                        self.world_clock_picker_all_selected = false;
                         self.world_clock_picker_selected = 0;
                         self.world_clock_search_results.clear();
                         self.world_clock_search_status.clear();
@@ -2672,6 +3618,8 @@ impl KeyboardHandler for VantaShell {
                     if self.calendar_tab != CalendarTab::WorldClock {
                         self.world_clock_picker_open = false;
                         self.world_clock_picker_query.clear();
+                        self.world_clock_picker_cursor = 0;
+                        self.world_clock_picker_all_selected = false;
                         self.world_clock_picker_selected = 0;
                         self.world_clock_search_results.clear();
                         self.world_clock_search_status.clear();
@@ -2701,6 +3649,85 @@ impl KeyboardHandler for VantaShell {
                                 self.calendar_year,
                                 self.calendar_month,
                             ));
+                    redraw = true;
+                }
+
+                Keysym::Up | Keysym::Down
+                    if self.calendar_tab == render::calendar::CalendarTab::Weather
+                        && self.weather_search_open =>
+                {
+                    let count = self.weather_search_results.len();
+                    if count > 0 {
+                        if event.keysym == Keysym::Up {
+                            self.weather_search_selected =
+                                self.weather_search_selected.saturating_sub(1);
+                        } else {
+                            self.weather_search_selected =
+                                (self.weather_search_selected + 1).min(count - 1);
+                        }
+                        redraw = true;
+                    }
+                }
+
+                Keysym::Return | Keysym::KP_Enter
+                    if self.calendar_tab == render::calendar::CalendarTab::Weather =>
+                {
+                    if self.weather_search_open {
+                        if let Some(result) = self
+                            .weather_search_results
+                            .get(self.weather_search_selected)
+                            .cloned()
+                        {
+                            let location = result.location;
+                            self.weather_preferences.location = Some(location.clone());
+                            if let Err(error) = self.weather_preferences.save() {
+                                eprintln!("vanta-shell: failed to save weather location: {error}");
+                            }
+                            let _ = self
+                                .weather_command_sender
+                                .send(weather_worker::WeatherCommand::Select(location));
+                            self.weather_search_open = false;
+                            self.weather_search_query.clear();
+                            self.weather_search_results.clear();
+                            self.weather_search_status.clear();
+                        }
+                    } else {
+                        self.weather_search_open = true;
+                        self.weather_search_query.clear();
+                        self.weather_search_cursor = 0;
+                        self.weather_search_selected = 0;
+                        self.weather_search_results.clear();
+                        self.weather_search_status = "Start typing a city or country...".to_owned();
+                    }
+                    redraw = true;
+                }
+
+                Keysym::BackSpace
+                    if self.calendar_tab == render::calendar::CalendarTab::Weather
+                        && self.weather_search_open =>
+                {
+                    if self.weather_search_all_selected {
+                        self.weather_search_query.clear();
+                        self.weather_search_cursor = 0;
+                        self.weather_search_all_selected = false;
+                        query_changed = true;
+                    } else if self.weather_search_cursor > 0 {
+                        let mut chars: Vec<char> = self.weather_search_query.chars().collect();
+                        self.weather_search_cursor -= 1;
+                        chars.remove(self.weather_search_cursor);
+                        self.weather_search_query = chars.into_iter().collect();
+                        query_changed = true;
+                    }
+                    redraw = true;
+                }
+
+                Keysym::a
+                    if self.calendar_tab == render::calendar::CalendarTab::Weather
+                        && self.weather_search_open
+                        && self.keyboard_modifiers.ctrl =>
+                {
+                    self.weather_search_all_selected = true;
+                    self.weather_search_cursor = self.weather_search_query.chars().count();
                     redraw = true;
                 }
 
@@ -2742,6 +3769,8 @@ impl KeyboardHandler for VantaShell {
                     if !self.world_clock_picker_open {
                         self.world_clock_picker_open = true;
                         self.world_clock_picker_query.clear();
+                        self.world_clock_picker_cursor = 0;
+                        self.world_clock_picker_all_selected = false;
                         self.world_clock_picker_selected = 0;
                     } else {
                         if let Some(result) = self
@@ -2763,6 +3792,8 @@ impl KeyboardHandler for VantaShell {
                                     .send(self.world_clock_preferences.cities.clone());
                                 self.world_clock_picker_open = false;
                                 self.world_clock_picker_query.clear();
+                                self.world_clock_picker_cursor = 0;
+                                self.world_clock_picker_all_selected = false;
                                 self.world_clock_picker_selected = 0;
                                 self.world_clock_search_results.clear();
                                 self.world_clock_search_status.clear();
@@ -2831,12 +3862,15 @@ impl KeyboardHandler for VantaShell {
                                 self.world_clock_picker_cursor = 0;
                                 self.world_clock_picker_all_selected = false;
                             }
+                            self.world_clock_picker_cursor =
+                                self.world_clock_picker_cursor.min(chars.len());
                             for c in pasted.chars() {
                                 if chars.len() >= 64 {
                                     break;
                                 }
-                                chars.insert(self.world_clock_picker_cursor, c);
-                                self.world_clock_picker_cursor += 1;
+                                let cursor = self.world_clock_picker_cursor.min(chars.len());
+                                chars.insert(cursor, c);
+                                self.world_clock_picker_cursor = cursor + 1;
                             }
                             self.world_clock_picker_query = chars.into_iter().collect();
                             self.world_clock_picker_selected = 0;
@@ -2937,7 +3971,44 @@ impl KeyboardHandler for VantaShell {
                 }
 
                 _ => {
-                    if self.calendar_tab == render::calendar::CalendarTab::WorldClock
+                    if self.calendar_tab == render::calendar::CalendarTab::Weather
+                        && self.weather_search_open
+                        && !self.keyboard_modifiers.ctrl
+                        && !self.keyboard_modifiers.alt
+                    {
+                        if let Some(text) = event.utf8.as_deref() {
+                            let printable: String = text
+                                .chars()
+                                .filter(|character| !character.is_control())
+                                .collect();
+                            if !printable.is_empty()
+                                && self.weather_search_query.chars().count() < 64
+                            {
+                                let mut chars: Vec<char> =
+                                    self.weather_search_query.chars().collect();
+                                if self.weather_search_all_selected {
+                                    chars.clear();
+                                    self.weather_search_cursor = 0;
+                                    self.weather_search_all_selected = false;
+                                }
+                                self.weather_search_cursor =
+                                    self.weather_search_cursor.min(chars.len());
+                                for character in printable.chars() {
+                                    if chars.len() >= 64 {
+                                        break;
+                                    }
+                                    let cursor = self.weather_search_cursor.min(chars.len());
+                                    chars.insert(cursor, character);
+                                    self.weather_search_cursor = cursor + 1;
+                                }
+                                self.weather_search_query = chars.into_iter().collect();
+                                self.weather_search_selected = 0;
+                                query_changed = true;
+                                self.weather_search_caret_visible = true;
+                                redraw = true;
+                            }
+                        }
+                    } else if self.calendar_tab == render::calendar::CalendarTab::WorldClock
                         && self.world_clock_picker_open
                         && !self.keyboard_modifiers.ctrl
                         && !self.keyboard_modifiers.alt
@@ -2958,12 +4029,15 @@ impl KeyboardHandler for VantaShell {
                                     self.world_clock_picker_cursor = 0;
                                     self.world_clock_picker_all_selected = false;
                                 }
+                                self.world_clock_picker_cursor =
+                                    self.world_clock_picker_cursor.min(chars.len());
                                 for character in printable.chars() {
                                     if chars.len() >= 64 {
                                         break;
                                     }
-                                    chars.insert(self.world_clock_picker_cursor, character);
-                                    self.world_clock_picker_cursor += 1;
+                                    let cursor = self.world_clock_picker_cursor.min(chars.len());
+                                    chars.insert(cursor, character);
+                                    self.world_clock_picker_cursor = cursor + 1;
                                 }
                                 self.world_clock_picker_query = chars.into_iter().collect();
                                 self.world_clock_picker_selected = 0;
@@ -2978,6 +4052,18 @@ impl KeyboardHandler for VantaShell {
             }
 
             if redraw {
+                if self.weather_search_open && query_changed {
+                    self.weather_search_status = if self.weather_search_query.trim().is_empty() {
+                        "Start typing a city or country...".to_owned()
+                    } else {
+                        "Searching...".to_owned()
+                    };
+                    let _ =
+                        self.weather_command_sender
+                            .send(weather_worker::WeatherCommand::Search(
+                                self.weather_search_query.clone(),
+                            ));
+                }
                 if self.world_clock_picker_open && query_changed {
                     self.world_clock_search_status =
                         if self.world_clock_picker_query.trim().is_empty() {
@@ -2985,9 +4071,16 @@ impl KeyboardHandler for VantaShell {
                         } else {
                             "Searching...".to_owned()
                         };
-                    let _ = self
+                    eprintln!(
+                        "VANTA_WORLD_CLOCK_SEARCH: dispatch query={:?}",
+                        self.world_clock_picker_query
+                    );
+                    if let Err(error) = self
                         .world_clock_search_request_sender
-                        .send(self.world_clock_picker_query.clone());
+                        .send(self.world_clock_picker_query.clone())
+                    {
+                        eprintln!("VANTA_WORLD_CLOCK_SEARCH: dispatch failed: {error}");
+                    }
                 }
                 self.request_calendar_redraw();
             }
@@ -3124,6 +4217,9 @@ impl KeyboardHandler for VantaShell {
         _: u32,
         _: smithay_client_toolkit::seat::keyboard::KeyEvent,
     ) {
+        if self.session_lock.is_some() || !self.lock_surfaces.is_empty() {
+            return;
+        }
     }
 
     fn release_key(
@@ -3134,6 +4230,9 @@ impl KeyboardHandler for VantaShell {
         _: u32,
         _: smithay_client_toolkit::seat::keyboard::KeyEvent,
     ) {
+        if self.session_lock.is_some() || !self.lock_surfaces.is_empty() {
+            return;
+        }
     }
 
     fn update_modifiers(
@@ -3159,6 +4258,10 @@ impl PointerHandler for VantaShell {
         events: &[PointerEvent],
     ) {
         for event in events {
+            if matches!(&event.kind, PointerEventKind::Press { .. }) {
+                self.dismiss_alarm_if_awake();
+            }
+
             // A click is valid only when its left-button press began on this surface.
             let left_release_matches_press = match &event.kind {
                 PointerEventKind::Press {
@@ -3431,6 +4534,52 @@ impl PointerHandler for VantaShell {
                 self.last_brightness_slider_percent = None;
             }
 
+            // The weather timeline supports touchpad horizontal scrolling and
+            // vertical mouse-wheel scrolling as a fallback.
+            if is_calendar_surface
+                && self.calendar_tab == render::calendar::CalendarTab::Weather
+                && !self.weather_search_open
+            {
+                if let PointerEventKind::Axis {
+                    horizontal,
+                    vertical,
+                    ..
+                } = &event.kind
+                {
+                    if render::calendar::weather_timeline_contains(x, y) {
+                        let delta = if horizontal.absolute.abs() > 0.01 {
+                            horizontal.absolute
+                        } else if vertical.absolute.abs() > 0.01 {
+                            vertical.absolute
+                        } else if horizontal.value120 != 0 {
+                            horizontal.value120 as f64 / 120.0 * 48.0
+                        } else {
+                            vertical.value120 as f64 / 120.0 * 48.0
+                        };
+
+                        if delta.abs() > 0.01 {
+                            let max_scroll = self
+                                .weather_snapshot
+                                .as_ref()
+                                .map(|snapshot| {
+                                    let remaining = snapshot
+                                        .hours
+                                        .len()
+                                        .saturating_sub(snapshot.current_hour_index());
+                                    (remaining as f64 * 94.0 - 384.0).max(0.0)
+                                })
+                                .unwrap_or(0.0);
+                            let next = (self.weather_scroll_offset + delta).clamp(0.0, max_scroll);
+
+                            if (next - self.weather_scroll_offset).abs() > 0.01 {
+                                self.weather_scroll_offset = next;
+                                self.request_calendar_redraw();
+                            }
+                        }
+                    }
+                }
+            }
+
             // Application grid hover tracking.
             if is_grid_surface {
                 let pointer_event = matches!(
@@ -3480,12 +4629,66 @@ impl PointerHandler for VantaShell {
 
             // Calendar overlay: month navigation and day selection.
             if is_calendar_surface {
+                if self.alarm_editor_open {
+                    match render::calendar::alarm_editor_action_hit_test(x, y) {
+                        Some(render::calendar::AlarmEditorAction::FocusTime) => {
+                            self.alarm_editor_label_focused = false;
+                            self.world_clock_picker_caret_visible = true;
+                            self.world_clock_picker_caret_last_toggle = Instant::now();
+                        }
+                        Some(render::calendar::AlarmEditorAction::FocusLabel) => {
+                            self.alarm_editor_label_focused = true;
+                            self.world_clock_picker_caret_visible = true;
+                            self.world_clock_picker_caret_last_toggle = Instant::now();
+                        }
+                        Some(render::calendar::AlarmEditorAction::ToggleDay(index)) => {
+                            self.alarm_editor_days ^= 1 << index;
+                            self.alarm_editor_error.clear();
+                        }
+                        Some(render::calendar::AlarmEditorAction::Save) => {
+                            self.save_alarm_editor();
+                        }
+                        Some(render::calendar::AlarmEditorAction::Cancel) => {
+                            self.alarm_editor_open = false;
+                            self.alarm_editor_error.clear();
+                            self.request_calendar_redraw();
+                        }
+                        None => {}
+                    }
+                    self.request_calendar_redraw();
+                    continue;
+                }
+
                 if let Some(tab) = render::calendar::tab_hit_test(x, y) {
                     eprintln!("VANTA_CALENDAR_TAB: selected={tab:?} x={x:.1} y={y:.1}");
                     self.calendar_tab = tab;
                     self.request_calendar_redraw();
                     continue;
                 }
+                if self.calendar_tab == render::calendar::CalendarTab::Alarm {
+                    if let Some(action) = render::calendar::alarm_action_hit_test(
+                        x,
+                        y,
+                        self.alarm_preferences.alarms.len(),
+                    ) {
+                        match action {
+                            render::calendar::AlarmAction::Add => self.open_alarm_editor(),
+                            render::calendar::AlarmAction::Toggle(index) => {
+                                if self.alarm_preferences.toggle(index) {
+                                    self.sync_alarm_preferences();
+                                }
+                            }
+                            render::calendar::AlarmAction::Remove(index) => {
+                                if self.alarm_preferences.remove(index) {
+                                    self.sync_alarm_preferences();
+                                }
+                            }
+                        }
+                        self.request_calendar_redraw();
+                        continue;
+                    }
+                }
+
                 if self.calendar_tab == render::calendar::CalendarTab::WorldClock {
                     let available_count = self.world_clock_search_results.len();
                     if let Some(action) = render::calendar::world_clock_action_hit_test(
@@ -3500,6 +4703,8 @@ impl PointerHandler for VantaShell {
                             render::calendar::WorldClockAction::TogglePicker => {
                                 self.world_clock_picker_open = !self.world_clock_picker_open;
                                 self.world_clock_picker_query.clear();
+                                self.world_clock_picker_cursor = 0;
+                                self.world_clock_picker_all_selected = false;
                                 self.world_clock_picker_selected = 0;
                                 self.world_clock_search_results.clear();
                                 self.world_clock_search_status.clear();
@@ -3524,6 +4729,8 @@ impl PointerHandler for VantaShell {
                                             .send(self.world_clock_preferences.cities.clone());
                                         self.world_clock_picker_open = false;
                                         self.world_clock_picker_query.clear();
+                                        self.world_clock_picker_cursor = 0;
+                                        self.world_clock_picker_all_selected = false;
                                         self.world_clock_picker_selected = 0;
                                         self.world_clock_search_results.clear();
                                         self.world_clock_search_status.clear();
@@ -3545,6 +4752,74 @@ impl PointerHandler for VantaShell {
                         self.request_calendar_redraw();
                         continue;
                     }
+                }
+
+                if self.calendar_tab == render::calendar::CalendarTab::Weather {
+                    if let Some(action) = render::calendar::weather_action_hit_test(
+                        x,
+                        y,
+                        self.weather_search_results.len(),
+                        self.weather_search_selected,
+                        self.weather_search_open,
+                    ) {
+                        match action {
+                            render::calendar::WeatherAction::TogglePicker => {
+                                if self.weather_search_open {
+                                    self.weather_search_open = false;
+                                    self.weather_search_query.clear();
+                                    self.weather_search_results.clear();
+                                    self.weather_search_status.clear();
+                                } else {
+                                    self.weather_search_open = true;
+                                    self.weather_search_query.clear();
+                                    self.weather_search_cursor = 0;
+                                    self.weather_search_all_selected = false;
+                                    self.weather_search_selected = 0;
+                                    self.weather_search_results.clear();
+                                    self.weather_search_status =
+                                        "Start typing a city or country...".to_owned();
+                                }
+                            }
+                            render::calendar::WeatherAction::Select(index) => {
+                                if let Some(result) =
+                                    self.weather_search_results.get(index).cloned()
+                                {
+                                    let location = result.location;
+                                    self.weather_scroll_offset = 0.0;
+                                    self.weather_preferences.location = Some(location.clone());
+                                    if let Err(error) = self.weather_preferences.save() {
+                                        eprintln!(
+                                            "vanta-shell: failed to save weather location: {error}"
+                                        );
+                                    }
+                                    let _ = self
+                                        .weather_command_sender
+                                        .send(weather_worker::WeatherCommand::Select(location));
+                                    self.weather_search_open = false;
+                                    self.weather_search_query.clear();
+                                    self.weather_search_results.clear();
+                                    self.weather_search_status.clear();
+                                }
+                            }
+                            render::calendar::WeatherAction::Refresh => {
+                                let _ = self
+                                    .weather_command_sender
+                                    .send(weather_worker::WeatherCommand::Refresh);
+                            }
+                        }
+                        self.request_calendar_redraw();
+                        continue;
+                    }
+                }
+
+                if self.calendar_tab == render::calendar::CalendarTab::Timer {
+                    if let Some(action) =
+                        render::calendar::timer_action_hit_test(x, y, self.timer_mode)
+                    {
+                        self.handle_timer_action(action);
+                        self.request_calendar_redraw();
+                    }
+                    continue;
                 }
 
                 eprintln!(
@@ -4058,6 +5333,92 @@ impl LayerShellHandler for VantaShell {
                 self.request_application_grid_redraw();
             }
         }
+    }
+}
+
+impl SessionLockHandler for VantaShell {
+    fn locked(&mut self, _: &Connection, qh: &QueueHandle<Self>, session_lock: SessionLock) {
+        self.clear_lock_password();
+        self.lock_status.clear();
+        self.lock_keyboard_focused = false;
+        self.lock_surfaces.clear();
+
+        for output in self.output_state.outputs() {
+            let surface = self.compositor.create_surface(qh);
+            let lock_surface = session_lock.create_lock_surface(surface, &output, qh);
+
+            let pool = match SlotPool::new(4 * 1024 * 1024, &self.shm) {
+                Ok(pool) => pool,
+                Err(error) => {
+                    eprintln!("VANTA_SESSION_LOCK: failed to create buffer pool: {error}");
+                    continue;
+                }
+            };
+
+            self.lock_surfaces.push(LockSurfaceState {
+                surface: lock_surface,
+                pool,
+                width: 0,
+                height: 0,
+            });
+        }
+
+        if self.lock_surfaces.is_empty() {
+            eprintln!("VANTA_SESSION_LOCK: no lock surfaces could be created");
+        }
+
+        self.session_lock = Some(session_lock);
+        self.draw_lock_surfaces();
+        eprintln!(
+            "VANTA_SESSION_LOCK: lock surfaces created: {}",
+            self.lock_surfaces.len()
+        );
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.clear_lock_password();
+        self.lock_keyboard_focused = false;
+        self.lock_status.clear();
+        self.lock_surfaces.clear();
+        self.session_lock = None;
+        eprintln!("VANTA_SESSION_LOCK: session lock finished");
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        configured_surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _: u32,
+    ) {
+        let (width, height) = configure.new_size;
+
+        if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+            eprintln!(
+                "VANTA_SESSION_LOCK: rejected invalid surface size {}x{}",
+                width, height
+            );
+            return;
+        }
+
+        let Some(index) = self
+            .lock_surfaces
+            .iter()
+            .position(|state| state.surface.wl_surface() == configured_surface.wl_surface())
+        else {
+            eprintln!("VANTA_SESSION_LOCK: configure for unknown surface");
+            return;
+        };
+
+        self.lock_surfaces[index].width = width;
+        self.lock_surfaces[index].height = height;
+        self.draw_lock_surfaces();
+
+        eprintln!(
+            "VANTA_SESSION_LOCK: rendered lock surface {}x{}",
+            width, height
+        );
     }
 }
 
