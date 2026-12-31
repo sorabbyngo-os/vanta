@@ -163,10 +163,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         controls: spawn_controls_service()?,
         notifications: Some(spawn_notifications_service()?),
         shell: None,
+        location_agent: None,
         spatial: None,
     };
 
     children.shell = spawn_shell(Arc::clone(&state.session_lock_authorization));
+    children.location_agent = spawn_location_agent(Arc::clone(&state.location_agent_authorization));
     children.spatial = spawn_spatial(&state.socket_name);
 
     // Install signal handling after spawning children so they retain their
@@ -183,10 +185,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(backend_setup_ms, "Vanta backend and shell setup completed");
 
     let shell_authorization = Arc::clone(&state.session_lock_authorization);
+    let location_agent_authorization = Arc::clone(&state.location_agent_authorization);
     let mut shell_monitor_error_reported = false;
+    let mut location_agent_monitor_error_reported = false;
 
     if let Err(error) = event_loop.run(Some(Duration::from_millis(250)), &mut state, |state| {
         let shell_status = children.shell.as_mut().map(|child| child.try_wait());
+        let location_agent_status = children
+            .location_agent
+            .as_mut()
+            .map(|child| child.try_wait());
+
+        match location_agent_status {
+            Some(Ok(Some(status))) => {
+                children.location_agent = None;
+
+                if let Ok(mut trusted) = location_agent_authorization.lock() {
+                    *trusted = None;
+                }
+
+                eprintln!(
+                    "vanta-comp: trusted vanta-location-agent exited: {status}; location authorization disabled"
+                );
+            }
+            Some(Err(error)) => {
+                if !location_agent_monitor_error_reported {
+                    if let Ok(mut trusted) = location_agent_authorization.lock() {
+                        *trusted = None;
+                    }
+
+                    eprintln!(
+                        "vanta-comp: failed to monitor vanta-location-agent: {error}; location authorization disabled"
+                    );
+                    location_agent_monitor_error_reported = true;
+                }
+            }
+            Some(Ok(None)) | None => {}
+        }
 
         match shell_status {
             Some(Ok(Some(status))) => {
@@ -248,12 +283,14 @@ struct ChildProcesses {
     controls: Option<std::process::Child>,
     notifications: Option<std::process::Child>,
     shell: Option<std::process::Child>,
+    location_agent: Option<std::process::Child>,
     spatial: Option<std::process::Child>,
 }
 
 impl Drop for ChildProcesses {
     fn drop(&mut self) {
         stop_child(&mut self.shell, "vanta-shell");
+        stop_child(&mut self.location_agent, "vanta-location-agent");
         stop_child(&mut self.spatial, "Vanta Spatial");
         stop_child(&mut self.notifications, "vanta-notifications");
         stop_child(&mut self.controls, "vanta-controls-service");
@@ -477,6 +514,97 @@ fn spawn_shell(authorization: Arc<Mutex<Option<(i32, u32)>>>) -> Option<std::pro
         }
         Err(error) => {
             eprintln!("vanta-comp: failed to start vanta-shell: {error}");
+            None
+        }
+    }
+}
+
+fn process_start_time_ticks(pid: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let end = stat.rfind(')')?;
+    stat.get(end + 1..)?
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+fn spawn_location_agent(
+    authorization: Arc<Mutex<Option<(i32, u32, u64)>>>,
+) -> Option<std::process::Child> {
+    let agent_path = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|dir| dir.join("vanta-location-agent")));
+
+    let Some(agent_path) = agent_path else {
+        eprintln!("vanta-comp: cannot determine location-agent executable path");
+        return None;
+    };
+
+    if !agent_path.is_file() {
+        eprintln!(
+            "vanta-comp: location agent not found at {}; location authorization unavailable",
+            agent_path.display()
+        );
+        return None;
+    }
+
+    let mut command = std::process::Command::new(&agent_path);
+    configure_child_command(&mut command);
+    command.stdin(std::process::Stdio::piped());
+
+    match command.spawn() {
+        Ok(mut child) => {
+            let Ok(pid) = i32::try_from(child.id()) else {
+                eprintln!("vanta-comp: location-agent PID is out of range");
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            };
+            let uid = unsafe { libc::geteuid() };
+            let Some(start_time_ticks) = process_start_time_ticks(pid) else {
+                eprintln!("vanta-comp: cannot read location-agent process start time");
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            };
+
+            match authorization.lock() {
+                Ok(mut trusted) => *trusted = Some((pid, uid, start_time_ticks)),
+                Err(_) => {
+                    eprintln!("vanta-comp: location-agent authorization state is poisoned");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+
+            let Some(mut startup_gate) = child.stdin.take() else {
+                eprintln!("vanta-comp: location-agent startup gate was not created");
+                if let Ok(mut trusted) = authorization.lock() {
+                    *trusted = None;
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            };
+
+            if let Err(error) = std::io::Write::write_all(&mut startup_gate, &[1]) {
+                if let Ok(mut trusted) = authorization.lock() {
+                    *trusted = None;
+                }
+                eprintln!("vanta-comp: failed to release location-agent startup gate: {error}");
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+
+            drop(startup_gate);
+            eprintln!("vanta-comp: started trusted vanta-location-agent (pid {pid})");
+            Some(child)
+        }
+        Err(error) => {
+            eprintln!("vanta-comp: failed to start vanta-location-agent: {error}");
             None
         }
     }

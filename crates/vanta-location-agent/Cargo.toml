@@ -1,0 +1,15 @@
+[package]
+name = "vanta-location-agent"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+vanta-ipc = { path = "../vanta-ipc" }
+vanta-permissions = { path = "../vanta-permissions" }
+zbus = {
+    version = "6.3",
+    default-features = false,
+    features = ["default-rt", "proxy", "service"]
+}

@@ -2846,11 +2846,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "vanta-location-agent"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "vanta-ipc",
+ "vanta-permissions",
+ "zbus",
+]
+
+[[package]]
 name = "vanta-notifications"
 version = "0.1.0"
 dependencies = [
  "futures-util",
  "zbus",
+]
+
+[[package]]
+name = "vanta-permissions"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

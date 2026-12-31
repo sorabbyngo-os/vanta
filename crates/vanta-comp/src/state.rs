@@ -339,6 +339,7 @@ pub struct Vanta {
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
     pub(crate) session_lock_authorization: Arc<Mutex<Option<(i32, u32)>>>,
+    pub(crate) location_agent_authorization: Arc<Mutex<Option<(i32, u32, u64)>>>,
     pub(crate) session_lock_state: SessionLockManagerState,
     pub(crate) session_lock_controller: SessionLockController,
     pub(crate) pending_session_locker: Option<SessionLocker>,
@@ -406,6 +407,16 @@ pub struct Vanta {
     pub seat: Seat<Self>,
 }
 
+fn process_start_time_ticks(pid: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let end = stat.rfind(')')?;
+    stat.get(end + 1..)?
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
 impl Vanta {
     pub fn new(
         event_loop: &mut EventLoop<Self>,
@@ -418,6 +429,7 @@ impl Vanta {
 
         let dh = display.handle();
         let session_lock_authorization = Arc::new(Mutex::new(None));
+        let location_agent_authorization = Arc::new(Mutex::new(None));
         let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |client| {
             client
                 .get_data::<ClientState>()
@@ -521,6 +533,7 @@ impl Vanta {
             motion_last_tick,
             display_handle: dh,
             session_lock_authorization,
+            location_agent_authorization,
             session_lock_state,
             session_lock_controller,
             pending_session_locker: None,
@@ -1682,6 +1695,54 @@ impl Vanta {
                     windows: self.list_minimized_windows(),
                 },
             ),
+
+            Action::ResolveApplicationForProcess {
+                pid,
+                uid,
+                start_time_ticks,
+            } => {
+                let authorized = peer_credentials.is_some_and(|(agent_pid, agent_uid)| {
+                    let current_start_time = process_start_time_ticks(agent_pid);
+
+                    let Some(current_start_time) = current_start_time else {
+                        return false;
+                    };
+
+                    self.location_agent_authorization
+                        .lock()
+                        .map(|expected| {
+                            expected.is_some_and(|identity| {
+                                identity == (agent_pid, agent_uid, current_start_time)
+                            })
+                        })
+                        .unwrap_or(false)
+                });
+
+                if !authorized {
+                    return response(
+                        RequestStatus::Rejected,
+                        ActionResult::Err {
+                            message: "Unauthorized location-agent process".to_owned(),
+                        },
+                    );
+                }
+
+                match self.instance_manager.running_application_for_process(
+                    pid, uid, start_time_ticks,
+                ) {
+                    Some(application_id) => response(
+                        RequestStatus::Completed,
+                        ActionResult::ResolvedApplication { application_id },
+                    ),
+                    None => response(
+                        RequestStatus::Rejected,
+                        ActionResult::Err {
+                            message: "No unique live application matches this process identity"
+                                .to_owned(),
+                        },
+                    ),
+                }
+            }
 
             Action::ListApplicationInstances => {
                 let instances = self

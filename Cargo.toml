@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/vanta-ipc",
+    "crates/vanta-permissions",
     "crates/vanta-comp",
     "crates/vanta-shell",
     "crates/vanta-system",
@@ -11,6 +12,7 @@ members = [
     "crates/vanta-controls-client",
     "crates/vanta-controls-service",
     "crates/vanta-notifications",
+    "crates/vanta-location-agent",
     "crates/vanta-wellbeing",
     "crates/vanta-wellbeing-service",
 ]

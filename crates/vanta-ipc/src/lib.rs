@@ -56,6 +56,7 @@ pub enum ValidationError {
     IntentTextEmpty,
     IntentTextTooLong,
     InvalidDisplayMode,
+    InvalidProcessIdentity,
 }
 
 impl Request {
@@ -81,6 +82,17 @@ impl Request {
                 || application_id.contains('\0')
             {
                 return Err(ValidationError::InvalidApplicationId);
+            }
+        }
+
+        if let Action::ResolveApplicationForProcess {
+            pid,
+            start_time_ticks,
+            ..
+        } = &self.action
+        {
+            if *pid == 0 || *start_time_ticks == 0 {
+                return Err(ValidationError::InvalidProcessIdentity);
             }
         }
 
