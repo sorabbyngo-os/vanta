@@ -56,6 +56,7 @@ pub enum ValidationError {
     IntentTextEmpty,
     IntentTextTooLong,
     InvalidDisplayMode,
+    InvalidNightLightTemperature,
     InvalidProcessIdentity,
 }
 
@@ -99,6 +100,15 @@ impl Request {
         if let Action::SetDisplayMode { width, height } = &self.action {
             if !(320..=16384).contains(width) || !(200..=16384).contains(height) {
                 return Err(ValidationError::InvalidDisplayMode);
+            }
+        }
+
+        if let Action::SetNightLight {
+            temperature_kelvin, ..
+        } = &self.action
+        {
+            if !(1000..=6500).contains(temperature_kelvin) {
+                return Err(ValidationError::InvalidNightLightTemperature);
             }
         }
 
@@ -146,6 +156,12 @@ pub enum Action {
     },
     /// Retrieve compositor-owned application instance state.
     ListApplicationInstances,
+    /// Resolve a live application using its kernel process identity.
+    ResolveApplicationForProcess {
+        pid: u32,
+        uid: u32,
+        start_time_ticks: u64,
+    },
     /// Switch to the window's workspace, restore it if minimized, and focus it.
     ActivateWindow {
         id: u64,
@@ -175,6 +191,8 @@ pub enum Action {
         height: u32,
     },
     GetOverviewData,
+    /// Toggle the compositor-owned workspace Overview.
+    ToggleOverview,
     CreateWorkspace,
     SwitchWorkspace {
         index: u32,
@@ -200,6 +218,20 @@ pub enum Action {
     SetSplitAxis {
         window_id: u64,
         axis: SplitAxis,
+    },
+
+    /// Retrieve compositor-owned Night Light support and settings.
+    GetNightLightState,
+    /// Set compositor-owned display colour temperature.
+    SetNightLight {
+        enabled: bool,
+        temperature_kelvin: u32,
+    },
+    /// Retrieve GNOME Location Services state.
+    GetLocationState,
+    /// Set GNOME Location Services state.
+    SetLocation {
+        enabled: bool,
     },
 
     /// Request that the compositor initiate a secure session lock.
@@ -291,6 +323,9 @@ pub enum ActionResult {
     ApplicationInstances {
         instances: Vec<ApplicationInstanceInfo>,
     },
+    ResolvedApplication {
+        application_id: String,
+    },
     Workspaces {
         count: u32,
         active_index: u32,
@@ -298,6 +333,15 @@ pub enum ActionResult {
     OverviewData {
         workspaces: Vec<OverviewWorkspaceInfo>,
         active_index: u32,
+    },
+    NightLight {
+        supported: bool,
+        enabled: bool,
+        temperature_kelvin: u32,
+    },
+    Location {
+        supported: bool,
+        enabled: bool,
     },
     SessionLockRequest {
         requested: bool,
@@ -433,6 +477,13 @@ mod action_tests {
                 window_id: 4,
                 axis: SplitAxis::TopBottom,
             },
+            Action::GetNightLightState,
+            Action::SetNightLight {
+                enabled: true,
+                temperature_kelvin: 3200,
+            },
+            Action::GetLocationState,
+            Action::SetLocation { enabled: true },
             Action::RequestIntent {
                 text: "Open workspace two".to_owned(),
             },
@@ -488,6 +539,15 @@ mod action_tests {
                     },
                 ],
                 active_index: 0,
+            },
+            ActionResult::NightLight {
+                supported: true,
+                enabled: true,
+                temperature_kelvin: 3200,
+            },
+            ActionResult::Location {
+                supported: true,
+                enabled: true,
             },
             ActionResult::NeedConfirm {
                 reason: "Closing this window".to_owned(),
@@ -657,6 +717,10 @@ impl Response {
                 )
                 | (
                     RequestStatus::Completed,
+                    Some(ActionResult::ResolvedApplication { .. })
+                )
+                | (
+                    RequestStatus::Completed,
                     Some(ActionResult::Workspaces { .. })
                 )
                 | (
@@ -666,6 +730,14 @@ impl Response {
                 | (
                     RequestStatus::Completed,
                     Some(ActionResult::SessionLockRequest { .. })
+                )
+                | (
+                    RequestStatus::Completed,
+                    Some(ActionResult::NightLight { .. })
+                )
+                | (
+                    RequestStatus::Completed,
+                    Some(ActionResult::Location { .. })
                 )
                 | (
                     RequestStatus::Rejected,
@@ -701,6 +773,21 @@ mod response_validation_tests {
         let cases = [
             response(RequestStatus::Accepted, None),
             response(RequestStatus::Completed, Some(ActionResult::Ok)),
+            response(
+                RequestStatus::Completed,
+                Some(ActionResult::NightLight {
+                    supported: true,
+                    enabled: false,
+                    temperature_kelvin: 6500,
+                }),
+            ),
+            response(
+                RequestStatus::Completed,
+                Some(ActionResult::Location {
+                    supported: true,
+                    enabled: true,
+                }),
+            ),
             response(
                 RequestStatus::Completed,
                 Some(ActionResult::MinimizedWindows {

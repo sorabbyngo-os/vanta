@@ -1866,6 +1866,14 @@ impl Vanta {
                 )
             }
 
+            Action::ToggleOverview => {
+                self.overview_open = !self.overview_open;
+                if self.overview_open {
+                    let _ = self.clear_focus_with_serial(SERIAL_COUNTER.next_serial());
+                }
+                response(RequestStatus::Completed, ActionResult::Ok)
+            }
+
             Action::CreateWorkspace => match self.create_workspace() {
                 Ok(()) => {
                     let (count, active_index) = self.workspace_state();
@@ -1900,6 +1908,45 @@ impl Vanta {
                     message: format!(
                         "Application launch must be routed through the asynchronous IPC worker: {application_id}"
                     ),
+                },
+            ),
+
+            Action::GetNightLightState => {
+                let result = self.native_renderer_registry
+                    .as_ref()
+                    .map(crate::native::NativeRendererRegistry::night_light_state)
+                    .unwrap_or(ActionResult::NightLight {
+                        supported: false,
+                        enabled: false,
+                        temperature_kelvin: crate::native::night_light::DEFAULT_TEMPERATURE_KELVIN,
+                    });
+
+                response(RequestStatus::Completed, result)
+            }
+
+            Action::SetNightLight { enabled, temperature_kelvin } => {
+                let Some(registry) = self.native_renderer_registry.as_ref() else {
+                    return response(
+                        RequestStatus::Rejected,
+                        ActionResult::Err {
+                            message: "Night Light requires the native DRM backend".to_owned(),
+                        },
+                    );
+                };
+
+                match registry.set_night_light(enabled, temperature_kelvin) {
+                    Ok(result) => response(RequestStatus::Completed, result),
+                    Err(message) => response(
+                        RequestStatus::Rejected,
+                        ActionResult::Err { message },
+                    ),
+                }
+            }
+
+            Action::GetLocationState | Action::SetLocation { .. } => response(
+                RequestStatus::Rejected,
+                ActionResult::Err {
+                    message: "Location Services is managed by the GNOME settings worker".to_owned(),
                 },
             ),
 

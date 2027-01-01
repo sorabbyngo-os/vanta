@@ -40,6 +40,7 @@ pub struct KeyboardBacklightState {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ControlState {
+    pub airplane_mode: bool,
     pub wifi_enabled: bool,
     pub wifi_connected: bool,
     pub bluetooth_powered: bool,
@@ -85,6 +86,7 @@ impl ControlState {
             .is_some_and(|s| s.lines().any(|line| line.trim() == "Powered: yes"));
 
         Self {
+            airplane_mode: false,
             wifi_enabled,
             wifi_connected,
             bluetooth_powered,

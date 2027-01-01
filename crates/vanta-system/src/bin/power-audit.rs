@@ -17,6 +17,30 @@ fn main() {
     println!("On battery: {}", power.on_battery);
     println!("Lid present: {}", power.lid_present);
     println!("Lid closed: {}", power.lid_closed);
+    println!(
+        "Display battery percentage: {}",
+        power.display_percentage
+            .map(|value| format!("{value:.1}%"))
+            .unwrap_or_else(|| "Unavailable".to_string())
+    );
+
+    println!("\\nExternal power sources:");
+    if power.power_sources.is_empty() {
+        println!("  None discovered");
+    } else {
+        for source in &power.power_sources {
+            println!("  Device: {}", source.object_path);
+            println!(
+                "    Model: {}",
+                source.model.as_deref().unwrap_or("Unknown")
+            );
+            println!(
+                "    Native path: {}",
+                source.native_path.as_deref().unwrap_or("Unknown")
+            );
+            println!("    Online: {}", source.online);
+        }
+    }
 
     for (index, battery) in power.batteries.iter().enumerate() {
         println!("\nBattery {}", index + 1);

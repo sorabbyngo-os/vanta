@@ -2,17 +2,19 @@ use std::{
     io,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use smithay_client_toolkit::reexports::calloop::channel;
 
 use vanta_system::{
-    power::{PowerAction, PowerSnapshot},
     SystemBus,
+    power::{PowerAction, PowerSnapshot},
+    power_events::PowerMonitorEvent,
 };
 
-const POWER_POLL_INTERVAL: Duration = Duration::from_secs(15);
+const POWER_FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
+const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub enum PowerEvent {
     Snapshot(PowerSnapshot),
@@ -49,6 +51,14 @@ impl PowerWorker {
                     }
                 };
 
+                let monitor = match bus.subscribe_power_events() {
+                    Ok(monitor) => Some(monitor),
+                    Err(error) => {
+                        eprintln!("vanta-shell: UPower event monitor unavailable: {error}");
+                        None
+                    }
+                };
+
                 let refresh = || match bus.power_snapshot() {
                     Ok(snapshot) => event_sender.send(PowerEvent::Snapshot(snapshot)).is_ok(),
                     Err(error) => {
@@ -61,13 +71,13 @@ impl PowerWorker {
                     return;
                 }
 
+                let mut last_refresh = Instant::now();
+
                 loop {
-                    match receiver.recv_timeout(POWER_POLL_INTERVAL) {
-                        Ok(WorkerCommand::Refresh) => {
-                            if !refresh() {
-                                return;
-                            }
-                        }
+                    let mut should_refresh = false;
+
+                    match receiver.recv_timeout(COMMAND_POLL_INTERVAL) {
+                        Ok(WorkerCommand::Refresh) => should_refresh = true,
                         Ok(WorkerCommand::Request(action)) => {
                             let event = match bus.request_power_action(action) {
                                 Ok(()) => PowerEvent::ActionCompleted(action),
@@ -85,16 +95,35 @@ impl PowerWorker {
                             if event_sender.send(event).is_err() {
                                 return;
                             }
-                            if !refresh() {
-                                return;
-                            }
+                            should_refresh = true;
                         }
-                        Err(RecvTimeoutError::Timeout) => {
-                            if !refresh() {
-                                return;
-                            }
-                        }
+                        Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => return,
+                    }
+
+                    if let Some(monitor) = monitor.as_ref() {
+                        loop {
+                            match monitor.try_recv() {
+                                Ok(PowerMonitorEvent::Changed) => should_refresh = true,
+                                Ok(PowerMonitorEvent::MonitorError(error)) => {
+                                    eprintln!("vanta-shell: UPower monitor: {error}");
+                                    should_refresh = true;
+                                }
+                                Err(mpsc::TryRecvError::Empty) => break,
+                                Err(mpsc::TryRecvError::Disconnected) => break,
+                            }
+                        }
+                    }
+
+                    if last_refresh.elapsed() >= POWER_FALLBACK_INTERVAL {
+                        should_refresh = true;
+                    }
+
+                    if should_refresh {
+                        if !refresh() {
+                            return;
+                        }
+                        last_refresh = Instant::now();
                     }
                 }
             })?;

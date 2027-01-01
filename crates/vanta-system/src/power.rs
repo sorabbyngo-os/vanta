@@ -43,6 +43,15 @@ impl From<u32> for BatteryState {
     }
 }
 
+/// An external power input reported by UPower.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerSourceInfo {
+    pub object_path: String,
+    pub native_path: Option<String>,
+    pub model: Option<String>,
+    pub online: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct PowerCapabilities {
     pub suspend: PowerActionCapability,
@@ -110,8 +119,78 @@ pub struct PowerSnapshot {
     pub lid_present: bool,
     pub lid_closed: bool,
     pub batteries: Vec<BatteryInfo>,
+    /// AC adapters and USB-C power inputs discovered through UPower.
+    pub power_sources: Vec<PowerSourceInfo>,
+    /// Aggregate percentage reported by UPower's DisplayDevice.
+    pub display_percentage: Option<f64>,
     pub capabilities: PowerCapabilities,
     pub profiles: Option<PowerProfileState>,
+}
+
+impl PowerSnapshot {
+    /// Return the desktop aggregate battery percentage.
+    ///
+    /// Prefer UPower's DisplayDevice value so the panel agrees with GNOME.
+    /// Fall back to an energy-capacity-weighted value when it is unavailable.
+    pub fn battery_percentage(&self) -> Option<f64> {
+        if let Some(percentage) = self
+            .display_percentage
+            .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        {
+            return Some(percentage);
+        }
+
+        let batteries: Vec<_> = self
+            .batteries
+            .iter()
+            .filter(|battery| {
+                battery.present
+                    && battery.percentage.is_finite()
+                    && (0.0..=100.0).contains(&battery.percentage)
+            })
+            .collect();
+
+        if batteries.is_empty() {
+            return None;
+        }
+
+        let energy_total: f64 = batteries
+            .iter()
+            .filter(|battery| {
+                battery.energy_wh.is_finite()
+                    && battery.energy_full_wh.is_finite()
+                    && battery.energy_wh >= 0.0
+                    && battery.energy_full_wh > 0.0
+            })
+            .map(|battery| battery.energy_wh)
+            .sum();
+
+        let capacity_total: f64 = batteries
+            .iter()
+            .filter(|battery| {
+                battery.energy_wh.is_finite()
+                    && battery.energy_full_wh.is_finite()
+                    && battery.energy_wh >= 0.0
+                    && battery.energy_full_wh > 0.0
+            })
+            .map(|battery| battery.energy_full_wh)
+            .sum();
+
+        if capacity_total.is_finite() && capacity_total > 0.0 {
+            return Some((energy_total / capacity_total * 100.0).clamp(0.0, 100.0));
+        }
+
+        if batteries.len() == 1 {
+            return Some(batteries[0].percentage);
+        }
+
+        // Conservative fallback when multiple devices expose no usable
+        // energy-capacity data; never inflate the reported remaining charge.
+        batteries
+            .iter()
+            .map(|battery| battery.percentage)
+            .reduce(f64::min)
+    }
 }
 
 async fn property<T>(proxy: &Proxy<'_>, name: &str) -> Result<T, String>
@@ -129,6 +208,19 @@ where
     T: DeserializeOwned + zbus::zvariant::Type,
 {
     property(proxy, name).await.ok()
+}
+
+async fn read_display_percentage(connection: &Connection) -> Option<f64> {
+    let display = Proxy::new(
+        connection,
+        "org.freedesktop.UPower",
+        "/org/freedesktop/UPower/devices/DisplayDevice",
+        "org.freedesktop.UPower.Device",
+    )
+    .await
+    .ok()?;
+
+    optional_property(&display, "Percentage").await
 }
 
 async fn read_battery_devices(connection: &Connection) -> Result<Vec<BatteryInfo>, String> {
@@ -219,6 +311,54 @@ async fn read_battery_devices(connection: &Connection) -> Result<Vec<BatteryInfo
     }
 
     Ok(batteries)
+}
+
+async fn read_power_sources(
+    connection: &Connection,
+) -> Result<Vec<PowerSourceInfo>, String> {
+    let root = Proxy::new(
+        connection,
+        "org.freedesktop.UPower",
+        "/org/freedesktop/UPower",
+        "org.freedesktop.UPower",
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+
+    let paths: Vec<zbus::OwnedObjectPath> = root
+        .call("EnumerateDevices", &())
+        .await
+        .map_err(|error| format!("UPower EnumerateDevices: {error}"))?;
+
+    let mut sources = Vec::new();
+
+    for path in paths {
+        let device = Proxy::new(
+            connection,
+            "org.freedesktop.UPower",
+            path.as_str(),
+            "org.freedesktop.UPower.Device",
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+
+        // UPower device type 1 is LinePower.
+        let device_type = optional_property::<u32>(&device, "Type").await;
+        if device_type != Some(1) {
+            continue;
+        }
+
+        sources.push(PowerSourceInfo {
+            object_path: path.to_string(),
+            native_path: optional_property(&device, "NativePath").await,
+            model: optional_property(&device, "Model").await,
+            online: optional_property(&device, "Online")
+                .await
+                .unwrap_or(false),
+        });
+    }
+
+    Ok(sources)
 }
 
 async fn read_capabilities(connection: &Connection) -> Result<PowerCapabilities, String> {
@@ -397,6 +537,8 @@ pub(crate) async fn read_power_snapshot(connection: &Connection) -> Result<Power
     let lid_closed = property(&upower, "LidIsClosed").await?;
 
     let batteries = read_battery_devices(connection).await?;
+    let power_sources = read_power_sources(connection).await?;
+    let display_percentage = read_display_percentage(connection).await;
     let capabilities = read_capabilities(connection).await?;
 
     let profiles = read_profiles(connection).await.ok();
@@ -406,6 +548,8 @@ pub(crate) async fn read_power_snapshot(connection: &Connection) -> Result<Power
         lid_present,
         lid_closed,
         batteries,
+        power_sources,
+        display_percentage,
         capabilities,
         profiles,
     })

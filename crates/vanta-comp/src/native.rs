@@ -5,6 +5,8 @@
 //! discovery, notifier registration, and device removal.
 //! DRM modesetting, presentation, and input forwarding are separate milestones.
 
+pub(crate) mod night_light;
+
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -112,7 +114,16 @@ struct NativeOutput {
     compositor: Option<NativeDrmCompositor>,
 }
 
+#[derive(Clone)]
+struct GammaRamp {
+    crtc: crtc::Handle,
+    red: Vec<u16>,
+    green: Vec<u16>,
+    blue: Vec<u16>,
+}
+
 struct NativeDrmDevice {
+    gamma_ramps: Vec<GammaRamp>,
     drm: DrmDevice,
     _gbm: GbmDevice<DrmDeviceFd>,
     egl_display: Option<EGLDisplay>,
@@ -127,9 +138,183 @@ struct NativeDrmDevice {
 pub(crate) struct NativeRendererRegistry {
     devices: Rc<RefCell<HashMap<DrmNode, NativeDrmDevice>>>,
     active_node: Rc<RefCell<Option<DrmNode>>>,
+    night_light: Rc<RefCell<night_light::Settings>>,
 }
 
 impl NativeRendererRegistry {
+    pub(crate) fn night_light_state(&self) -> vanta_ipc::ActionResult {
+        let devices = self.devices.borrow();
+        let settings = *self.night_light.borrow();
+
+        let output_count = devices
+            .values()
+            .flat_map(|device| device.outputs.iter())
+            .filter(|output| output.output.is_some())
+            .count();
+
+        let supported_count = devices
+            .values()
+            .flat_map(|device| device.outputs.iter())
+            .filter(|output| output.output.is_some())
+            .filter(|output| {
+                devices.values().any(|device| {
+                    device
+                        .gamma_ramps
+                        .iter()
+                        .any(|ramp| ramp.crtc == output.crtc)
+                })
+            })
+            .count();
+
+        let supported = output_count > 0 && output_count == supported_count;
+
+        vanta_ipc::ActionResult::NightLight {
+            supported,
+            enabled: supported && settings.enabled,
+            temperature_kelvin: settings.temperature_kelvin,
+        }
+    }
+
+    pub(crate) fn set_night_light(
+        &self,
+        enabled: bool,
+        temperature_kelvin: u32,
+    ) -> Result<vanta_ipc::ActionResult, String> {
+        let next = night_light::Settings {
+            enabled,
+            temperature_kelvin,
+        }
+        .validate()?;
+
+        let mut devices = self.devices.borrow_mut();
+        let previous = *self.night_light.borrow();
+
+        let output_crtcs: Vec<(DrmNode, crtc::Handle)> = devices
+            .iter()
+            .flat_map(|(node, device)| {
+                device
+                    .outputs
+                    .iter()
+                    .filter(|output| output.output.is_some())
+                    .map(|output| (*node, output.crtc))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        if output_crtcs.is_empty() {
+            return Err("Night Light requires active native DRM outputs".into());
+        }
+
+        for (node, crtc) in &output_crtcs {
+            let Some(device) = devices.get(node) else {
+                return Err("A native DRM device disappeared during Night Light update".into());
+            };
+            if !device.gamma_ramps.iter().any(|ramp| ramp.crtc == *crtc) {
+                return Err(format!(
+                    "Display CRTC {crtc:?} does not support gamma ramps"
+                ));
+            }
+        }
+
+        let mut applied: Vec<(DrmNode, crtc::Handle)> = Vec::new();
+
+        for (node, crtc) in &output_crtcs {
+            let device = devices.get_mut(node).expect("validated DRM device");
+            let ramp = device
+                .gamma_ramps
+                .iter()
+                .find(|ramp| ramp.crtc == *crtc)
+                .expect("validated gamma ramp");
+
+            let transformed = if next.enabled {
+                night_light::transform_ramp(
+                    &ramp.red,
+                    &ramp.green,
+                    &ramp.blue,
+                    next.temperature_kelvin,
+                )?
+            } else {
+                (ramp.red.clone(), ramp.green.clone(), ramp.blue.clone())
+            };
+
+            if let Err(error) =
+                device
+                    .drm
+                    .set_gamma(*crtc, &transformed.0, &transformed.1, &transformed.2)
+            {
+                for (rollback_node, rollback_crtc) in applied.iter().rev() {
+                    if let Some(rollback_device) = devices.get(rollback_node) {
+                        if let Some(original) = rollback_device
+                            .gamma_ramps
+                            .iter()
+                            .find(|ramp| ramp.crtc == *rollback_crtc)
+                        {
+                            let rollback = if previous.enabled {
+                                night_light::transform_ramp(
+                                    &original.red,
+                                    &original.green,
+                                    &original.blue,
+                                    previous.temperature_kelvin,
+                                )
+                            } else {
+                                Ok((
+                                    original.red.clone(),
+                                    original.green.clone(),
+                                    original.blue.clone(),
+                                ))
+                            };
+                            if let Ok((r, g, b)) = rollback {
+                                let _ = rollback_device.drm.set_gamma(*rollback_crtc, &r, &g, &b);
+                            }
+                        }
+                    }
+                }
+                return Err(format!("Failed to update display gamma ramp: {error}"));
+            }
+
+            applied.push((*node, *crtc));
+        }
+
+        if let Err(error) = next.save() {
+            for (rollback_node, rollback_crtc) in applied.iter().rev() {
+                if let Some(rollback_device) = devices.get(rollback_node) {
+                    if let Some(original) = rollback_device
+                        .gamma_ramps
+                        .iter()
+                        .find(|ramp| ramp.crtc == *rollback_crtc)
+                    {
+                        let rollback = if previous.enabled {
+                            night_light::transform_ramp(
+                                &original.red,
+                                &original.green,
+                                &original.blue,
+                                previous.temperature_kelvin,
+                            )
+                        } else {
+                            Ok((
+                                original.red.clone(),
+                                original.green.clone(),
+                                original.blue.clone(),
+                            ))
+                        };
+                        if let Ok((r, g, b)) = rollback {
+                            let _ = rollback_device.drm.set_gamma(*rollback_crtc, &r, &g, &b);
+                        }
+                    }
+                }
+            }
+            return Err(format!("Failed to persist Night Light settings: {error}"));
+        }
+
+        *self.night_light.borrow_mut() = next;
+
+        Ok(vanta_ipc::ActionResult::NightLight {
+            supported: true,
+            enabled: next.enabled,
+            temperature_kelvin: next.temperature_kelvin,
+        })
+    }
+
     /// Verify that every published compositor output has a live DRM
     /// compositor and renderer before allowing presentation-dependent work.
     pub(crate) fn supports_session_lock(&self, outputs: &[Output]) -> bool {
@@ -1251,21 +1436,126 @@ fn render_native_scene(
     }
 }
 
-fn refresh_device_outputs(node: DrmNode, device: &mut NativeDrmDevice) {
-    // Discard previous connector/CRTC metadata before rescanning topology.
-    device.outputs.clear();
+fn capture_gamma_ramps(
+    drm: &DrmDevice,
+    outputs: &[NativeOutput],
+    existing: &[GammaRamp],
+) -> Result<Vec<GammaRamp>, Box<dyn Error>> {
+    let mut ramps = Vec::new();
 
+    for output in outputs {
+        if existing.iter().any(|ramp| ramp.crtc == output.crtc) {
+            ramps.push(
+                existing
+                    .iter()
+                    .find(|ramp| ramp.crtc == output.crtc)
+                    .expect("checked gamma snapshot")
+                    .clone(),
+            );
+            continue;
+        }
+
+        let info = drm.get_crtc(output.crtc)?;
+        let length = info.gamma_length() as usize;
+        if length == 0 {
+            return Err(format!("CRTC {:?} has no gamma ramp", output.crtc).into());
+        }
+
+        let mut red = vec![0; length];
+        let mut green = vec![0; length];
+        let mut blue = vec![0; length];
+        drm.get_gamma(output.crtc, &mut red, &mut green, &mut blue)?;
+
+        ramps.push(GammaRamp {
+            crtc: output.crtc,
+            red,
+            green,
+            blue,
+        });
+    }
+
+    Ok(ramps)
+}
+
+fn restore_gamma_ramps(device: &NativeDrmDevice) {
+    if !device.drm.is_active() {
+        return;
+    }
+
+    for ramp in &device.gamma_ramps {
+        if let Err(error) = device
+            .drm
+            .set_gamma(ramp.crtc, &ramp.red, &ramp.green, &ramp.blue)
+        {
+            warn!(?error, crtc = ?ramp.crtc, "Failed to restore original display gamma ramp");
+        }
+    }
+}
+
+fn apply_saved_gamma_ramps(device: &NativeDrmDevice, settings: night_light::Settings) {
+    if !device.drm.is_active() || !settings.enabled {
+        return;
+    }
+
+    for ramp in &device.gamma_ramps {
+        match night_light::transform_ramp(
+            &ramp.red,
+            &ramp.green,
+            &ramp.blue,
+            settings.temperature_kelvin,
+        ) {
+            Ok((red, green, blue)) => {
+                if let Err(error) = device.drm.set_gamma(ramp.crtc, &red, &green, &blue) {
+                    warn!(?error, crtc = ?ramp.crtc, "Failed to apply Night Light gamma ramp");
+                }
+            }
+            Err(error) => warn!(%error, crtc = ?ramp.crtc, "Invalid Night Light gamma ramp"),
+        }
+    }
+}
+
+fn refresh_device_outputs(
+    node: DrmNode,
+    device: &mut NativeDrmDevice,
+    settings: night_light::Settings,
+) {
     if !device.drm.is_active() {
         return;
     }
 
     match discover_outputs(node, &device.drm) {
         Ok(outputs) => {
-            device.outputs = outputs;
+            let next_crtcs: HashSet<_> = outputs.iter().map(|output| output.crtc).collect();
+
+            for ramp in &device.gamma_ramps {
+                if !next_crtcs.contains(&ramp.crtc) {
+                    if let Err(error) =
+                        device
+                            .drm
+                            .set_gamma(ramp.crtc, &ramp.red, &ramp.green, &ramp.blue)
+                    {
+                        warn!(?error, crtc = ?ramp.crtc, "Failed to restore disconnected CRTC gamma");
+                    }
+                }
+            }
+
+            match capture_gamma_ramps(&device.drm, &outputs, &device.gamma_ramps) {
+                Ok(ramps) => {
+                    device.gamma_ramps = ramps;
+                    device.outputs = outputs;
+                    apply_saved_gamma_ramps(device, settings);
+                }
+                Err(error) => {
+                    warn!(
+                        ?node,
+                        ?error,
+                        "Failed to capture native display gamma ramps"
+                    );
+                    device.outputs = outputs;
+                }
+            }
         }
-        Err(err) => {
-            warn!(?node, ?err, "Native DRM output discovery failed");
-        }
+        Err(error) => warn!(?node, ?error, "Native DRM output discovery failed"),
     }
 }
 
@@ -1275,6 +1565,7 @@ fn add_drm_device(
     session: &Rc<RefCell<LibSeatSession>>,
     handle: &LoopHandle<'_, Vanta>,
     devices_shared: &Rc<RefCell<HashMap<DrmNode, NativeDrmDevice>>>,
+    night_light_settings: &Rc<RefCell<night_light::Settings>>,
     devices: &mut HashMap<DrmNode, NativeDrmDevice>,
 ) -> Result<(), Box<dyn Error>> {
     if devices.contains_key(&node) {
@@ -1338,7 +1629,17 @@ fn add_drm_device(
         }
     };
 
-    drop(drm_fd);
+    let gamma_ramps = match capture_gamma_ramps(&drm, &outputs, &[]) {
+        Ok(ramps) => ramps,
+        Err(error) => {
+            warn!(
+                ?node,
+                ?error,
+                "Night Light gamma capture unavailable on this DRM device"
+            );
+            Vec::new()
+        }
+    };
 
     let devices_for_vblank = Rc::clone(devices_shared);
     let notifier_token = match handle.insert_source(
@@ -1566,6 +1867,7 @@ fn add_drm_device(
     devices.insert(
         node,
         NativeDrmDevice {
+            gamma_ramps,
             drm,
             _gbm: gbm,
             egl_display,
@@ -1576,6 +1878,10 @@ fn add_drm_device(
             notifier_token,
         },
     );
+
+    if let Some(device) = devices.get(&node) {
+        apply_saved_gamma_ramps(device, *night_light_settings.borrow());
+    }
 
     info!(?node, path = %path.display(), "Registered native DRM/GBM device");
     Ok(())
@@ -1592,6 +1898,7 @@ fn remove_drm_device(
     };
 
     handle.remove(device.notifier_token);
+    restore_gamma_ramps(&device);
 
     let NativeDrmDevice {
         drm,
@@ -1652,9 +1959,11 @@ pub(crate) fn init_native(
 
     let devices: Rc<RefCell<HashMap<DrmNode, NativeDrmDevice>>> =
         Rc::new(RefCell::new(HashMap::new()));
+    let night_light_settings = Rc::new(RefCell::new(night_light::Settings::load()));
     state.native_renderer_registry = Some(NativeRendererRegistry {
         devices: Rc::clone(&devices),
         active_node: Rc::new(RefCell::new(None)),
+        night_light: Rc::clone(&night_light_settings),
     });
     let device_paths: Rc<RefCell<HashMap<DrmNode, PathBuf>>> =
         Rc::new(RefCell::new(HashMap::new()));
@@ -1697,6 +2006,7 @@ pub(crate) fn init_native(
     let native_output_global: Rc<RefCell<Vec<GlobalId>>> = Rc::new(RefCell::new(Vec::new()));
     let output_global_for_session = Rc::clone(&native_output_global);
     let output_global_for_udev = Rc::clone(&native_output_global);
+    let night_light_settings_for_session = Rc::clone(&night_light_settings);
     let handle = event_loop.handle();
 
     event_loop
@@ -1709,6 +2019,8 @@ pub(crate) fn init_native(
                         let mut devices = devices_for_events.borrow_mut();
 
                         for (node, device) in devices.iter_mut() {
+                            // Restore hardware colour state before releasing the DRM session.
+                            restore_gamma_ramps(device);
                             // Drop DRM surfaces/compositors before releasing EGL resources.
                             device.outputs.clear();
                             device.renderer.take();
@@ -1742,7 +2054,11 @@ pub(crate) fn init_native(
                                             Ok((display, renderer)) => {
                                                 device.egl_display = Some(display);
                                                 device.renderer = Some(renderer);
-                                                refresh_device_outputs(*node, device);
+                                                refresh_device_outputs(
+                                                    *node,
+                                                    device,
+                                                    *night_light_settings_for_session.borrow(),
+                                                );
                                             }
                                             Err(err) => {
                                                 device.renderer = None;
@@ -1791,6 +2107,7 @@ pub(crate) fn init_native(
                                 &session_for_events,
                                 &handle,
                                 &devices_for_events,
+                                &night_light_settings_for_session,
                                 &mut devices,
                             ) {
                                 warn!(
@@ -1840,6 +2157,7 @@ pub(crate) fn init_native(
                         &session_for_udev,
                         &device_event_loop,
                         &devices_for_udev,
+                        &night_light_settings,
                         &mut devices,
                     ) {
                         warn!(
@@ -1885,6 +2203,7 @@ pub(crate) fn init_native(
                             &session_for_udev,
                             &device_event_loop,
                             &devices_for_udev,
+                            &night_light_settings,
                             &mut devices,
                         ) {
                             warn!(
@@ -1925,7 +2244,11 @@ pub(crate) fn init_native(
                         if let Some(device) = devices.get_mut(&node) {
                             if device.drm.is_active() {
                                 info!(?node, "Refreshing native DRM connector topology");
-                                refresh_device_outputs(node, device);
+                                refresh_device_outputs(
+                                    node,
+                                    device,
+                                    *night_light_settings.borrow(),
+                                );
                             }
                         } else {
                             tracing::debug!(

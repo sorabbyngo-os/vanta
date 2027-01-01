@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use zbus::{connection::Builder, object_server::SignalEmitter, OwnedVariant};
+use zbus::{connection::Builder, object_server::SignalEmitter, Connection, OwnedVariant, Proxy};
 
 pub const BUS_NAME: &str = "org.freedesktop.Notifications";
 pub const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
@@ -278,6 +278,49 @@ impl NotificationServer {
 }
 
 /// Run the session D-Bus notification service until the process is stopped.
+/// Publish a desktop notification through the configured Vanta notification bus.
+pub fn send_notification(
+    app_name: &str,
+    app_icon: &str,
+    summary: &str,
+    body: &str,
+    timeout_ms: i32,
+) -> Result<u32, String> {
+    zbus::block_on(async {
+        let connection = Connection::session()
+            .await
+            .map_err(|error| format!("Notification session bus: {error}"))?;
+
+        let bus_name = configured_bus_name();
+        let proxy = Proxy::new(
+            &connection,
+            bus_name.as_str(),
+            OBJECT_PATH,
+            "org.freedesktop.Notifications",
+        )
+        .await
+        .map_err(|error| format!("Notification service unavailable: {error}"))?;
+
+        let hints: HashMap<String, OwnedVariant> = HashMap::new();
+        proxy
+            .call(
+                "Notify",
+                &(
+                    app_name,
+                    0_u32,
+                    app_icon,
+                    summary,
+                    body,
+                    Vec::<String>::new(),
+                    hints,
+                    timeout_ms,
+                ),
+            )
+            .await
+            .map_err(|error| format!("Could not publish notification: {error}"))
+    })
+}
+
 pub fn configured_bus_name() -> String {
     std::env::var("VANTA_NOTIFICATIONS_BUS_NAME")
         .ok()

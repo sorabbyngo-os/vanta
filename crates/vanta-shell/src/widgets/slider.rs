@@ -5,6 +5,8 @@ use crate::render::primitives::Canvas;
 pub enum SliderStyle {
     /// Compact track and layered thumb used in the main quick-settings panel.
     Standard,
+    /// Thicker track for the main output-volume control.
+    OutputVolume,
     /// Taller track and larger layered thumb used by expanded brightness.
     Brightness,
     /// Five-pixel track with a single white thumb used by system master.
@@ -63,6 +65,19 @@ impl Slider {
                 canvas.rounded_rect_f(thumb - 6.0, self.y - 5.0, 12.0, 14.0, 6.0, 0x604A91D0);
                 canvas.rounded_rect_f(thumb - 4.0, self.y - 4.0, 8.0, 12.0, 4.0, 0xFFFFFFFF);
                 canvas.rounded_rect_f(thumb - 3.0, self.y - 2.0, 6.0, 1.0, 0.5, 0x55FFFFFF);
+            }
+            SliderStyle::OutputVolume => {
+                canvas.rounded_rect_f(self.x, self.y, self.width, 5.0, 2.5, 0xFF252D38);
+                canvas.rounded_rect_f(
+                    self.x,
+                    self.y,
+                    self.width * fraction,
+                    5.0,
+                    2.5,
+                    self.accent_color,
+                );
+                canvas.rounded_rect_f(thumb - 5.0, self.y - 4.0, 10.0, 13.0, 5.0, 0x304A91D0);
+                canvas.rounded_rect_f(thumb - 4.0, self.y - 3.0, 8.0, 11.0, 4.0, 0xFFFFFFFF);
             }
             SliderStyle::Brightness => {
                 canvas.rounded_rect_f(self.x, self.y, self.width, 7.0, 3.5, 0xFF252D38);

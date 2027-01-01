@@ -15,6 +15,7 @@ pub const MAX_CLIENT_ID_LEN: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlStateSnapshot {
+    pub airplane_mode: bool,
     pub wifi_enabled: bool,
     pub wifi_connected: bool,
     pub bluetooth_powered: bool,
@@ -35,6 +36,7 @@ impl ControlSnapshot {
     pub fn from_state(state: &ControlState, audio: AudioSnapshot) -> Self {
         Self {
             controls: ControlStateSnapshot {
+                airplane_mode: state.airplane_mode,
                 wifi_enabled: state.wifi_enabled,
                 wifi_connected: state.wifi_connected,
                 bluetooth_powered: state.bluetooth_powered,
@@ -73,6 +75,9 @@ pub enum ControlRequest {
         ssid: String,
     },
     SetBluetoothEnabled {
+        enabled: bool,
+    },
+    SetAirplaneMode {
         enabled: bool,
     },
     SetMasterVolumePercent {

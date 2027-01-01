@@ -42,6 +42,173 @@ enum IpcEvent {
         reply: mpsc::SyncSender<Response>,
         response: Response,
     },
+    NightLightCompleted {
+        reply: mpsc::SyncSender<Response>,
+        response: Response,
+    },
+}
+
+struct NightLightJob {
+    request: Request,
+    reply: mpsc::SyncSender<Response>,
+}
+
+enum NightLightCommand {
+    Execute(NightLightJob),
+    Shutdown,
+}
+
+struct NightLightWorker {
+    sender: mpsc::Sender<NightLightCommand>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl NightLightWorker {
+    fn start(completion_sender: channel::Sender<IpcEvent>) -> io::Result<Self> {
+        let (sender, receiver) = mpsc::channel::<NightLightCommand>();
+
+        let worker = thread::Builder::new()
+            .name("vanta-gnome-night-light".to_owned())
+            .spawn(move || {
+                while let Ok(command) = receiver.recv() {
+                    let job = match command {
+                        NightLightCommand::Execute(job) => job,
+                        NightLightCommand::Shutdown => break,
+                    };
+
+                    let request_id = job.request.request_id;
+                    let action_name = match &job.request.action {
+                        Action::GetNightLightState => "GetNightLightState",
+                        Action::SetNightLight { .. } => "SetNightLight",
+                        Action::GetLocationState => "GetLocationState",
+                        Action::SetLocation { .. } => "SetLocation",
+                        _ => "Unknown",
+                    };
+
+                    eprintln!(
+                        "vanta-comp: GNOME Night Light worker received request={} action={}",
+                        request_id, action_name
+                    );
+
+                    let response = execute_gnome_settings(job.request);
+
+                    match &response.result {
+                        Some(ActionResult::NightLight {
+                            supported,
+                            enabled,
+                            temperature_kelvin,
+                        }) => eprintln!(
+                            "vanta-comp: GNOME Night Light completed request={} supported={} enabled={} temperature={}K",
+                            request_id, supported, enabled, temperature_kelvin
+                        ),
+                        Some(ActionResult::Location { supported, enabled }) => eprintln!(
+                            "vanta-comp: GNOME Location completed request={} supported={} enabled={}",
+                            request_id, supported, enabled
+                        ),
+                        Some(ActionResult::Err { message }) => eprintln!(
+                            "vanta-comp: GNOME settings failed request={}: {}",
+                            request_id, message
+                        ),
+                        other => eprintln!(
+                            "vanta-comp: GNOME Night Light unexpected response request={}: {:?}",
+                            request_id, other
+                        ),
+                    }
+
+                    if completion_sender
+                        .send(IpcEvent::NightLightCompleted {
+                            reply: job.reply,
+                            response,
+                        })
+                        .is_err()
+                    {
+                        tracing::debug!("IPC event loop closed before Night Light completion");
+                    }
+                }
+            })?;
+
+        Ok(Self {
+            sender,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for NightLightWorker {
+    fn drop(&mut self) {
+        let _ = self.sender.send(NightLightCommand::Shutdown);
+
+        if let Some(worker) = self.worker.take() {
+            if worker.join().is_err() {
+                tracing::warn!("GNOME Night Light worker panicked");
+            }
+        }
+    }
+}
+
+fn is_gnome_session() -> bool {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let session = std::env::var("DESKTOP_SESSION").unwrap_or_default();
+
+    desktop
+        .split(':')
+        .any(|entry| entry.eq_ignore_ascii_case("gnome"))
+        || session.eq_ignore_ascii_case("gnome")
+}
+
+fn execute_gnome_settings(request: Request) -> Response {
+    let request_id = request.request_id;
+
+    let result: Result<ActionResult, String> = match request.action {
+        Action::GetNightLightState => {
+            vanta_system::night_light::read_state().map(|(enabled, temperature_kelvin)| {
+                ActionResult::NightLight {
+                    supported: true,
+                    enabled,
+                    temperature_kelvin,
+                }
+            })
+        }
+        Action::SetNightLight {
+            enabled,
+            temperature_kelvin,
+        } => vanta_system::night_light::set_state(enabled, temperature_kelvin).map(
+            |(enabled, temperature_kelvin)| ActionResult::NightLight {
+                supported: true,
+                enabled,
+                temperature_kelvin,
+            },
+        ),
+        Action::GetLocationState => {
+            vanta_system::location::read_state().map(|enabled| ActionResult::Location {
+                supported: true,
+                enabled,
+            })
+        }
+        Action::SetLocation { enabled } => {
+            vanta_system::location::set_state(enabled).map(|enabled| ActionResult::Location {
+                supported: true,
+                enabled,
+            })
+        }
+        _ => {
+            return error_response(
+                request_id,
+                RequestStatus::Rejected,
+                "Unsupported request sent to the GNOME settings worker".to_owned(),
+            );
+        }
+    };
+
+    match result {
+        Ok(result) => Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            status: RequestStatus::Completed,
+            result: Some(result),
+        },
+        Err(error) => error_response(request_id, RequestStatus::Failed, error),
+    }
 }
 
 struct LaunchJob {
@@ -116,6 +283,7 @@ pub struct IpcServer {
     shutdown: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     _launch_worker: Option<LaunchWorker>,
+    _night_light_worker: Option<NightLightWorker>,
 }
 
 impl Drop for IpcServer {
@@ -211,6 +379,17 @@ pub fn start(
     let launch_worker = LaunchWorker::start(instance_manager, application_catalog, sender.clone())?;
     let launch_sender = launch_worker.sender.clone();
 
+    // GNOME Settings Daemon owns color management in GNOME sessions.
+    // Never fall back to compositor DRM gamma in this session.
+    let night_light_worker = if is_gnome_session() {
+        Some(NightLightWorker::start(sender.clone())?)
+    } else {
+        None
+    };
+    let night_light_sender = night_light_worker
+        .as_ref()
+        .map(|worker| worker.sender.clone());
+
     event_loop
         .handle()
         .insert_source(receiver, move |event, _, state| {
@@ -237,6 +416,48 @@ pub fn start(
                                     let _ = job.reply.send(response);
                                 }
                             }
+                        } else if matches!(
+                            message.request.action,
+                            Action::GetNightLightState
+                                | Action::SetNightLight { .. }
+                                | Action::GetLocationState
+                                | Action::SetLocation { .. }
+                        ) {
+                            if let Some(night_light_sender) = night_light_sender.as_ref() {
+                                eprintln!(
+                                    "vanta-comp: routing GNOME settings request={}",
+                                    message.request.request_id
+                                );
+
+                                let job = NightLightJob {
+                                    request: message.request,
+                                    reply: message.reply.clone(),
+                                };
+
+                                if let Err(error) =
+                                    night_light_sender.send(NightLightCommand::Execute(job))
+                                {
+                                    if let NightLightCommand::Execute(job) = error.0 {
+                                        let response = error_response(
+                                            job.request.request_id,
+                                            RequestStatus::Failed,
+                                            "GNOME settings worker is unavailable".to_owned(),
+                                        );
+                                        let _ = job.reply.send(response);
+                                    }
+                                }
+                            } else {
+                                let response = state.dispatch_ipc_request(
+                                    message.request,
+                                    message.peer_credentials,
+                                );
+
+                                if let Some(sender) = state.native_redraw_sender.as_ref() {
+                                    let _ = sender.send(());
+                                }
+
+                                let _ = message.reply.send(response);
+                            }
                         } else {
                             let response = state
                                 .dispatch_ipc_request(message.request, message.peer_credentials);
@@ -249,7 +470,8 @@ pub fn start(
                         }
                     }
 
-                    IpcEvent::LaunchCompleted { reply, response } => {
+                    IpcEvent::LaunchCompleted { reply, response }
+                    | IpcEvent::NightLightCompleted { reply, response } => {
                         if let Some(sender) = state.native_redraw_sender.as_ref() {
                             let _ = sender.send(());
                         }
@@ -290,6 +512,7 @@ pub fn start(
         shutdown,
         worker: Some(worker),
         _launch_worker: Some(launch_worker),
+        _night_light_worker: night_light_worker,
     })
 }
 

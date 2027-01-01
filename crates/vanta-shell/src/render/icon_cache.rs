@@ -138,6 +138,16 @@ fn resolve_icon(icon: &str) -> Option<PathBuf> {
         "default",
     ];
 
+    let symbolic_categories = [
+        "actions",
+        "status",
+        "categories",
+        "devices",
+        "legacy",
+        "places",
+        "mimetypes",
+    ];
+
     let sizes = [
         "scalable", "256x256", "128x128", "96x96", "64x64", "48x48", "32x32", "24x24", "22x22",
         "16x16",
@@ -163,6 +173,18 @@ fn resolve_icon(icon: &str) -> Option<PathBuf> {
         }
 
         for theme in themes {
+            for category in symbolic_categories {
+                let candidate = root
+                    .join(theme)
+                    .join("symbolic")
+                    .join(category)
+                    .join(format!("{stem}.svg"));
+
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+
             for size in sizes {
                 for ext in extensions {
                     let candidate = root

@@ -32,10 +32,13 @@ pub struct ServiceInfo {
 pub mod bluetooth;
 pub mod bluetooth_events;
 pub mod geolocation;
+pub mod location;
 pub mod logind;
 pub mod monitor;
 pub mod network;
+pub mod night_light;
 pub mod power;
+pub mod power_events;
 pub mod storage;
 pub mod storage_events;
 pub mod storage_state;
@@ -232,6 +235,13 @@ impl SystemBus {
         &self,
     ) -> Result<monitor::MonitorReceiver<storage_events::StorageEvent>, String> {
         storage_events::spawn_storage_monitor()
+    }
+
+    /// Subscribe to UPower battery and device changes.
+    pub fn subscribe_power_events(
+        &self,
+    ) -> Result<monitor::MonitorReceiver<power_events::PowerMonitorEvent>, String> {
+        power_events::spawn_power_monitor()
     }
 
     /// Discover the system services relevant to Vanta.

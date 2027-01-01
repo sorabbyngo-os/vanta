@@ -6,8 +6,10 @@ use super::{Easing, Tween};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AnimationId {
     NotificationOpacity,
+    NotificationBellSlash,
     QuickSettingsEntrance,
     CalendarEntrance,
+    BatteryLowBlink,
     SourceMute(String),
 }
 

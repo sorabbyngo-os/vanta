@@ -1,4 +1,6 @@
-use std::sync::mpsc::TryRecvError;
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::mpsc::TryRecvError};
+
+use serde::{Deserialize, Serialize};
 
 use crate::speaker_test::SpeakerTestController;
 
@@ -15,8 +17,16 @@ use vanta_controls::{
     protocol::{ControlErrorCode, ControlRequest, ControlResponse, ControlSnapshot},
 };
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AirplaneRestoreSnapshot {
+    wifi_enabled: bool,
+    wwan_enabled: bool,
+    bluetooth_adapters: Vec<(String, bool)>,
+}
+
 pub struct ControlBackend {
     state: ControlState,
+    airplane_restore: Option<AirplaneRestoreSnapshot>,
     audio: AudioController,
     audio_snapshot: AudioSnapshot,
     microphone_capture: Option<MicrophoneCapture>,
@@ -42,8 +52,19 @@ impl ControlBackend {
             .as_ref()
             .and_then(|bus| bus.subscribe_network_events().ok());
 
+        let airplane_restore = match load_airplane_restore() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                eprintln!("controls: cannot load Airplane Mode recovery state: {error}");
+                None
+            }
+        };
+        let mut state = ControlState::read();
+        state.airplane_mode = airplane_restore.is_some();
+
         let mut backend = Self {
-            state: ControlState::read(),
+            state,
+            airplane_restore,
             audio,
             audio_snapshot,
             microphone_capture: None,
@@ -108,6 +129,7 @@ impl ControlBackend {
         let previous = self.current_snapshot();
 
         self.state.refresh();
+        self.state.airplane_mode = self.airplane_restore.is_some();
         self.refresh_ethernet_state();
         let audio_result = self.refresh_audio_state();
         let current = self.current_snapshot();
@@ -173,6 +195,8 @@ impl ControlBackend {
             ControlRequest::SetBluetoothEnabled { enabled } => {
                 self.perform_control(ControlCommand::SetBluetoothEnabled(enabled))
             }
+
+            ControlRequest::SetAirplaneMode { enabled } => self.set_airplane_mode(enabled),
 
             ControlRequest::SetBrightnessPercent { percent } => {
                 self.perform_control(ControlCommand::SetBrightnessPercent(percent))
@@ -321,6 +345,142 @@ impl ControlBackend {
             .map(|capture| (capture.peak().clamp(0.0, 1.0) * 1000.0).round() as u16)
     }
 
+    fn set_airplane_mode(&mut self, enabled: bool) -> ControlResponse {
+        if enabled {
+            if self.airplane_restore.is_some() {
+                self.state.airplane_mode = true;
+                return self.state_response();
+            }
+
+            let Some(bus) = self.system_bus.as_ref() else {
+                return Self::operation_error(
+                    "System bus is unavailable; Airplane Mode cannot control radios",
+                );
+            };
+
+            let network = match bus.network_snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    return Self::operation_error(&format!(
+                        "Could not read radio state before enabling Airplane Mode: {error}"
+                    ));
+                }
+            };
+
+            let bluetooth = match bus.bluetooth_snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    return Self::operation_error(&format!(
+                        "Could not inspect Bluetooth adapters before enabling Airplane Mode: {error}"
+                    ));
+                }
+            };
+
+            let restore = AirplaneRestoreSnapshot {
+                wifi_enabled: network.wifi_enabled,
+                wwan_enabled: network.wwan_enabled,
+                bluetooth_adapters: bluetooth
+                    .adapters
+                    .into_iter()
+                    .map(|adapter| (adapter.object_path, adapter.powered))
+                    .collect(),
+            };
+
+            if let Err(error) = save_airplane_restore(&restore) {
+                return Self::operation_error(&format!(
+                    "Could not persist radio recovery state; no radios were changed: {error}"
+                ));
+            }
+
+            self.airplane_restore = Some(restore.clone());
+
+            let mut failures = Vec::new();
+
+            if restore.wifi_enabled {
+                if let Err(error) = bus.set_wifi_enabled(false) {
+                    failures.push(format!("Wi-Fi: {error}"));
+                }
+            }
+
+            if failures.is_empty() && restore.wwan_enabled {
+                if let Err(error) = bus.set_wwan_enabled(false) {
+                    failures.push(format!("mobile broadband: {error}"));
+                }
+            }
+
+            if failures.is_empty() {
+                for (path, powered) in &restore.bluetooth_adapters {
+                    if *powered {
+                        if let Err(error) = bus.set_bluetooth_adapter_power(path, false) {
+                            failures.push(format!("Bluetooth adapter {path}: {error}"));
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if !failures.is_empty() {
+                let rollback = restore_airplane_radios(bus, &restore);
+                if rollback.is_empty() {
+                    self.airplane_restore = None;
+                    if let Err(error) = remove_airplane_restore() {
+                        eprintln!(
+                            "controls: could not remove recovered Airplane Mode state: {error}"
+                        );
+                    }
+                    self.state.airplane_mode = false;
+                    return Self::operation_error(&format!(
+                        "Airplane Mode activation failed and radio states were restored: {}",
+                        failures.join("; ")
+                    ));
+                }
+
+                self.state.airplane_mode = true;
+                return Self::operation_error(&format!(
+                    "Airplane Mode activation failed: {}. Recovery is still pending: {}",
+                    failures.join("; "),
+                    rollback.join("; ")
+                ));
+            }
+
+            self.state.airplane_mode = true;
+            self.state.refresh_connectivity();
+            return self.state_response();
+        }
+
+        let Some(restore) = self.airplane_restore.clone() else {
+            self.state.airplane_mode = false;
+            return self.state_response();
+        };
+
+        let Some(bus) = self.system_bus.as_ref() else {
+            return Self::operation_error(
+                "System bus is unavailable; saved radio states have been retained for recovery",
+            );
+        };
+
+        let failures = restore_airplane_radios(bus, &restore);
+        if !failures.is_empty() {
+            self.state.airplane_mode = true;
+            return Self::operation_error(&format!(
+                "Could not restore all radio states; Airplane Mode recovery remains pending: {}",
+                failures.join("; ")
+            ));
+        }
+
+        if let Err(error) = remove_airplane_restore() {
+            self.state.airplane_mode = true;
+            return Self::operation_error(&format!(
+                "Radios were restored, but the recovery file could not be removed: {error}"
+            ));
+        }
+
+        self.airplane_restore = None;
+        self.state.airplane_mode = false;
+        self.state.refresh_connectivity();
+        self.state_response()
+    }
+
     fn perform_control(&mut self, command: ControlCommand) -> ControlResponse {
         let refresh_connectivity = matches!(&command, ControlCommand::ConnectWifi(_));
 
@@ -414,6 +574,82 @@ impl ControlBackend {
             message: message.to_owned(),
         }
     }
+}
+
+fn airplane_restore_path() -> Result<PathBuf, String> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())?;
+
+    Ok(base.join("vanta/airplane-mode.json"))
+}
+
+fn save_airplane_restore(snapshot: &AirplaneRestoreSnapshot) -> Result<(), String> {
+    let path = airplane_restore_path()?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "invalid Airplane Mode state path".to_owned())?;
+
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("could not create state directory: {error}"))?;
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("could not secure state directory: {error}"))?;
+
+    let temporary = parent.join(format!(".airplane-mode.{}.tmp", std::process::id()));
+    let data = serde_json::to_vec(snapshot)
+        .map_err(|error| format!("could not encode recovery state: {error}"))?;
+
+    fs::write(&temporary, data)
+        .map_err(|error| format!("could not write recovery state: {error}"))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("could not secure recovery state: {error}"))?;
+    fs::rename(&temporary, &path)
+        .map_err(|error| format!("could not atomically save recovery state: {error}"))?;
+
+    Ok(())
+}
+
+fn load_airplane_restore() -> Result<Option<AirplaneRestoreSnapshot>, String> {
+    let path = airplane_restore_path()?;
+    if !path.exists() {
+        return Ok(None);
+    }
+
+    let data = fs::read(path).map_err(|error| format!("could not read recovery state: {error}"))?;
+    let snapshot = serde_json::from_slice(&data)
+        .map_err(|error| format!("invalid recovery state: {error}"))?;
+
+    Ok(Some(snapshot))
+}
+
+fn remove_airplane_restore() -> Result<(), String> {
+    let path = airplane_restore_path()?;
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not remove recovery state: {error}")),
+    }
+}
+
+fn restore_airplane_radios(bus: &SystemBus, snapshot: &AirplaneRestoreSnapshot) -> Vec<String> {
+    let mut failures = Vec::new();
+
+    if let Err(error) = bus.set_wifi_enabled(snapshot.wifi_enabled) {
+        failures.push(format!("Wi-Fi: {error}"));
+    }
+
+    if let Err(error) = bus.set_wwan_enabled(snapshot.wwan_enabled) {
+        failures.push(format!("mobile broadband: {error}"));
+    }
+
+    for (path, powered) in &snapshot.bluetooth_adapters {
+        if let Err(error) = bus.set_bluetooth_adapter_power(path, *powered) {
+            failures.push(format!("Bluetooth adapter {path}: {error}"));
+        }
+    }
+
+    failures
 }
 
 fn audio_mutation_status(

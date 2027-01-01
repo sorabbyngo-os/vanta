@@ -21,6 +21,8 @@ mod world_clock_preferences;
 mod world_clock_search_worker;
 mod world_clock_worker;
 
+mod battery_warnings;
+
 use std::{
     collections::HashMap,
     io::Write,
@@ -31,7 +33,7 @@ use std::{
 };
 
 use smithay_client_toolkit::reexports::{
-    calloop::{channel, EventLoop},
+    calloop::{EventLoop, channel},
     calloop_wayland_source::WaylandSource,
 };
 use smithay_client_toolkit::{
@@ -41,22 +43,22 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
-        keyboard::KeyboardHandler,
-        pointer::{PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT},
         Capability, SeatHandler, SeatState,
+        keyboard::KeyboardHandler,
+        pointer::{BTN_LEFT, PointerEvent, PointerEventKind, PointerHandler},
     },
     session_lock::{
         SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
         SessionLockSurfaceConfigure,
     },
     shell::{
+        WaylandSurface,
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
         },
-        WaylandSurface,
     },
-    shm::{slot::SlotPool, Shm, ShmHandler},
+    shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use vanta_apps::Application;
 use vanta_ipc::{
@@ -64,9 +66,9 @@ use vanta_ipc::{
     OverviewWindowInfo,
 };
 use wayland_client::{
+    Connection, QueueHandle,
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-    Connection, QueueHandle,
 };
 
 const BAR_H: u32 = render::theme::PANEL_HEIGHT;
@@ -437,6 +439,8 @@ fn main() {
         session_lock_state,
         session_lock: None,
         session_lock_sync_request_id: None,
+        night_light_sync_request_id: None,
+        location_sync_request_id: None,
         session_lock_requested: false,
         lock_surfaces: Vec::new(),
         lock_keyboard_focused: false,
@@ -534,6 +538,13 @@ fn main() {
         quick_settings_redraw_pending: false,
         quick_settings_click_started: None,
         animation_manager: animation::AnimationManager::new(),
+        notification_bell_slash: if notification_mode
+            == render::quick_settings::NotificationMode::Silent
+        {
+            1.0
+        } else {
+            0.0
+        },
         source_mute_values: HashMap::new(),
         application_grid_layer: None,
         application_grid_pool: None,
@@ -549,6 +560,11 @@ fn main() {
         application_grid_keyboard_focused: false,
         application_grid_search_focused: false,
         quick_settings_expanded: render::quick_settings::ConnectivityPanel::None,
+        night_light_supported: false,
+        night_light_enabled: false,
+        night_light_temperature_kelvin: 6500,
+        location_supported: false,
+        location_enabled: false,
         notification_mode,
         notification_preferences,
         notification_preferences_dirty: false,
@@ -568,6 +584,8 @@ fn main() {
         last_source_volume_slider_percent: None,
         brightness_slider_dragging: false,
         last_brightness_slider_percent: None,
+        night_light_slider_dragging: false,
+        last_night_light_temperature_kelvin: None,
         controls_hovered: false,
         panel_revealed: true,
         panel_width: INITIAL_WIDTH,
@@ -603,8 +621,21 @@ fn main() {
         critical_battery_mode: false,
         critical_battery_previous_profile: None,
         critical_battery_profile_pending: None,
+        battery_warnings: battery_warnings::BatteryWarningState::default(),
+        battery_blink_visible: false,
         ipc_client,
     };
+
+    match shell.ipc_client.request(Action::GetNightLightState) {
+        Ok(request_id) => shell.night_light_sync_request_id = Some(request_id),
+        Err(error) => {
+            eprintln!("vanta-shell: cannot request Night Light state: {error}");
+        }
+    }
+    match shell.ipc_client.request(Action::GetLocationState) {
+        Ok(request_id) => shell.location_sync_request_id = Some(request_id),
+        Err(error) => eprintln!("vanta-shell: cannot request Location state: {error}"),
+    }
 
     if let Err(error) = shell.ipc_client.request(Action::ListMinimizedWindows) {
         eprintln!("vanta-shell: cannot request minimized windows: {error}");
@@ -627,6 +658,8 @@ fn main() {
     let mut last_workspace_sync = Instant::now();
     let mut last_application_sync = Instant::now();
     let mut last_session_lock_sync = Instant::now();
+    let mut last_night_light_sync = Instant::now();
+    let mut last_location_sync = Instant::now();
     let mut last_theme_check = Instant::now();
 
     let mut benchmark_render_enabled = std::env::var_os("VANTA_BENCH_RENDER").is_some();
@@ -743,6 +776,38 @@ fn main() {
             }
         }
 
+        if shell.quick_settings_visible
+            && last_night_light_sync.elapsed() >= Duration::from_secs(1)
+            && shell.night_light_sync_request_id.is_none()
+        {
+            match shell.ipc_client.request(Action::GetNightLightState) {
+                Ok(request_id) => {
+                    shell.night_light_sync_request_id = Some(request_id);
+                    last_night_light_sync = Instant::now();
+                }
+                Err(error) => {
+                    eprintln!("vanta-shell: Night Light sync failed: {error}");
+                    last_night_light_sync = Instant::now();
+                }
+            }
+        }
+
+        if shell.quick_settings_visible
+            && last_location_sync.elapsed() >= Duration::from_secs(1)
+            && shell.location_sync_request_id.is_none()
+        {
+            match shell.ipc_client.request(Action::GetLocationState) {
+                Ok(request_id) => {
+                    shell.location_sync_request_id = Some(request_id);
+                    last_location_sync = Instant::now();
+                }
+                Err(error) => {
+                    eprintln!("vanta-shell: Location sync failed: {error}");
+                    last_location_sync = Instant::now();
+                }
+            }
+        }
+
         if last_theme_check.elapsed() >= Duration::from_millis(200) {
             shell.reload_theme_if_changed();
             last_theme_check = Instant::now();
@@ -815,6 +880,8 @@ struct VantaShell {
     session_lock_state: SessionLockState,
     session_lock: Option<SessionLock>,
     session_lock_sync_request_id: Option<u64>,
+    night_light_sync_request_id: Option<u64>,
+    location_sync_request_id: Option<u64>,
     session_lock_requested: bool,
     lock_surfaces: Vec<LockSurfaceState>,
     lock_keyboard_focused: bool,
@@ -915,6 +982,7 @@ struct VantaShell {
     quick_settings_redraw_pending: bool,
     quick_settings_click_started: Option<Instant>,
     animation_manager: animation::AnimationManager,
+    notification_bell_slash: f32,
     source_mute_values: HashMap<String, f32>,
 
     application_grid_layer: Option<LayerSurface>,
@@ -931,6 +999,11 @@ struct VantaShell {
     application_grid_keyboard_focused: bool,
     application_grid_search_focused: bool,
     quick_settings_expanded: render::quick_settings::ConnectivityPanel,
+    night_light_supported: bool,
+    night_light_enabled: bool,
+    night_light_temperature_kelvin: u32,
+    location_supported: bool,
+    location_enabled: bool,
     notification_mode: render::quick_settings::NotificationMode,
     notification_preferences: notification_preferences::NotificationPreferences,
     notification_preferences_dirty: bool,
@@ -955,6 +1028,8 @@ struct VantaShell {
     critical_battery_mode: bool,
     critical_battery_previous_profile: Option<String>,
     critical_battery_profile_pending: Option<String>,
+    battery_warnings: battery_warnings::BatteryWarningState,
+    battery_blink_visible: bool,
     volume_slider_dragging: bool,
     last_volume_slider_percent: Option<u32>,
     output_volume_slider_dragging: bool,
@@ -965,6 +1040,8 @@ struct VantaShell {
     last_source_volume_slider_percent: Option<u32>,
     brightness_slider_dragging: bool,
     last_brightness_slider_percent: Option<u32>,
+    night_light_slider_dragging: bool,
+    last_night_light_temperature_kelvin: Option<u32>,
     controls_hovered: bool,
     panel_revealed: bool,
 
@@ -1166,6 +1243,105 @@ impl VantaShell {
                 eprintln!("vanta-shell: could not save notification preferences: {error}")
             }
         }
+    }
+
+    fn save_appearance_preferences(&mut self, style: u32, accent: u32, glass_percent: u32) {
+        const ACCENTS: [&str; 9] = [
+            "3584E4", "2190A4", "3A944A", "C88800", "E66100", "E01B24", "D56199", "9141AC",
+            "6E7B8B",
+        ];
+        let result = (|| -> Result<(), String> {
+            let mut value: serde_json::Value = match std::fs::read_to_string(&self.theme_path) {
+                Ok(contents) => serde_json::from_str(&contents).map_err(|e| e.to_string())?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+                Err(error) => return Err(error.to_string()),
+            };
+            let object = value
+                .as_object_mut()
+                .ok_or_else(|| "theme JSON root must be an object".to_owned())?;
+            let style = style.min(1);
+            let accent = accent.min(8);
+            let glass_percent = glass_percent.min(100);
+            let rgb = ACCENTS[accent as usize];
+            let intensity = glass_percent as f64 * 0.35 / 100.0;
+            let alpha = (0x30u32 + (intensity / 0.35 * 0x70 as f64).round() as u32).min(0xA0);
+            object.insert("appearance_style".into(), style.into());
+            object.insert("appearance_accent".into(), accent.into());
+            object.insert("glass_intensity".into(), serde_json::json!(intensity));
+            object.insert("accent".into(), format!("FF{rgb}").into());
+            object.insert("panel_accent".into(), format!("66{rgb}").into());
+
+            let glass_rgb = object
+                .get("glass_surface")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|s| {
+                    u32::from_str_radix(s.trim_start_matches('#').get(2..).unwrap_or("3D526D"), 16)
+                        .ok()
+                })
+                .unwrap_or(0x3D526D);
+            object.insert(
+                "glass_surface".into(),
+                format!("{alpha:02X}{glass_rgb:06X}").into(),
+            );
+
+            let palette: [(&str, &str); 10] = if style == 1 {
+                [
+                    ("panel", "E6EEF4FD"),
+                    ("surface", "FFF7FAFF"),
+                    ("surface_hover", "FFE5EDF8"),
+                    ("text", "FF17263D"),
+                    ("text_muted", "FF52647D"),
+                    ("border", "557D91B5"),
+                    ("quick_panel", "F0E8EEF7"),
+                    ("quick_card", "FFFFFFFF"),
+                    ("quick_active", "FFE0E9F5"),
+                    ("quick_track", "FFB9C8DA"),
+                ]
+            } else {
+                [
+                    ("panel", "90101828"),
+                    ("surface", "FF252D40"),
+                    ("surface_hover", "FF35415A"),
+                    ("text", "FFF2F5FC"),
+                    ("text_muted", "FF9AA8BD"),
+                    ("border", "557D91B5"),
+                    ("quick_panel", "F0222427"),
+                    ("quick_card", "FF34373B"),
+                    ("quick_active", "FF45494E"),
+                    ("quick_track", "FF555A61"),
+                ]
+            };
+            for (key, colour) in palette {
+                object.insert(key.into(), colour.into());
+            }
+
+            if let Some(parent) = self.theme_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let temporary = self.theme_path.with_extension("json.tmp");
+            let encoded = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+            std::fs::write(&temporary, encoded).map_err(|e| e.to_string())?;
+            std::fs::rename(&temporary, &self.theme_path).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+
+        if let Err(error) = result {
+            eprintln!("vanta-shell: could not save Appearance preferences: {error}");
+        }
+        self.request_quick_settings_redraw();
+    }
+
+    fn update_night_light_slider(&mut self, x: f64) {
+        let temperature = (1000.0 + ((x - 44.0) / 288.0) * 5500.0)
+            .round()
+            .clamp(1000.0, 6500.0) as u32;
+
+        if self.last_night_light_temperature_kelvin == Some(temperature) {
+            return;
+        }
+
+        self.last_night_light_temperature_kelvin = Some(temperature);
+        self.request_quick_settings_redraw();
     }
 
     fn update_brightness_slider(&mut self, x: f64) {
@@ -1524,6 +1700,7 @@ impl VantaShell {
         let updates = self.animation_manager.tick(now);
         let mut redraw_notification = false;
         let mut redraw_quick_settings = false;
+        let mut redraw_panel = false;
 
         for update in updates {
             match update.id {
@@ -1535,6 +1712,10 @@ impl VantaShell {
                         self.active_notification = None;
                     }
                 }
+                animation::AnimationId::NotificationBellSlash => {
+                    self.notification_bell_slash = update.value;
+                    redraw_quick_settings = true;
+                }
                 animation::AnimationId::QuickSettingsEntrance => {
                     self.quick_settings_entrance = update.value;
                     redraw_quick_settings = true;
@@ -1542,6 +1723,26 @@ impl VantaShell {
                 animation::AnimationId::CalendarEntrance => {
                     self.calendar_entrance = update.value;
                     self.request_calendar_redraw();
+                }
+                animation::AnimationId::BatteryLowBlink => {
+                    let visible = update.value >= 0.5;
+                    if self.battery_blink_visible != visible {
+                        self.battery_blink_visible = visible;
+                        redraw_panel = true;
+                    }
+
+                    if update.finished {
+                        self.animation_manager.start(
+                            animation::AnimationId::BatteryLowBlink,
+                            animation::Tween::new(
+                                update.value,
+                                1.0,
+                                now,
+                                Duration::from_millis(500),
+                                animation::Easing::Linear,
+                            ),
+                        );
+                    }
                 }
                 animation::AnimationId::SourceMute(source_name) => {
                     redraw_quick_settings = true;
@@ -1561,6 +1762,9 @@ impl VantaShell {
 
         if redraw_quick_settings {
             self.request_quick_settings_redraw();
+        }
+        if redraw_panel {
+            self.draw_panel();
         }
     }
 
@@ -1624,6 +1828,22 @@ impl VantaShell {
             control_worker::ControlEvent::State(state) => {
                 if self.control_state != state {
                     self.control_state = state;
+                    let target = if self.control_state.airplane_mode
+                        || self.notification_mode
+                            == render::quick_settings::NotificationMode::Silent
+                    {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    self.notification_bell_slash = self.animation_manager.retarget(
+                        animation::AnimationId::NotificationBellSlash,
+                        self.notification_bell_slash,
+                        target,
+                        Instant::now(),
+                        std::time::Duration::from_millis(220),
+                        animation::Easing::EaseInOutCubic,
+                    );
                     if self.quick_settings_visible {
                         self.request_quick_settings_redraw();
                     }
@@ -1676,7 +1896,11 @@ impl VantaShell {
 
     fn handle_power_event(&mut self, event: power_worker::PowerEvent) {
         let visible_power_panel = self.quick_settings_visible
-            && self.quick_settings_expanded == render::quick_settings::ConnectivityPanel::Power;
+            && matches!(
+                self.quick_settings_expanded,
+                render::quick_settings::ConnectivityPanel::Power
+                    | render::quick_settings::ConnectivityPanel::PowerMode
+            );
 
         let needs_redraw = match event {
             power_worker::PowerEvent::Snapshot(snapshot) => {
@@ -1687,20 +1911,48 @@ impl VantaShell {
                         || previous.capabilities.reboot != snapshot.capabilities.reboot
                 });
 
-                let battery_percentage = snapshot
-                    .batteries
-                    .iter()
-                    .filter(|battery| {
-                        battery.present
-                            && battery.state == vanta_system::power::BatteryState::Discharging
-                    })
-                    .map(|battery| battery.percentage)
-                    .filter(|percentage| {
-                        percentage.is_finite() && (0.0..=100.0).contains(percentage)
-                    })
-                    .reduce(f64::min);
+                let profile_changed = self
+                    .power_snapshot
+                    .as_ref()
+                    .and_then(|previous| previous.profiles.as_ref())
+                    .map(|profiles| profiles.active_profile.as_str())
+                    != snapshot
+                        .profiles
+                        .as_ref()
+                        .map(|profiles| profiles.active_profile.as_str());
 
-                let discharging_on_battery = snapshot.on_battery && battery_percentage.is_some();
+                let battery_percentage = snapshot.battery_percentage();
+                let discharging = snapshot.batteries.iter().any(|battery| {
+                    battery.present
+                        && battery.state == vanta_system::power::BatteryState::Discharging
+                });
+                let discharging_on_battery = snapshot.on_battery && discharging;
+                let low_battery_blink = discharging_on_battery
+                    && battery_percentage.is_some_and(|percentage| percentage <= 10.0);
+                let blink_was_visible = self.battery_blink_visible;
+                let blink_id = animation::AnimationId::BatteryLowBlink;
+                let now = Instant::now();
+
+                if low_battery_blink {
+                    if !self.animation_manager.is_active(&blink_id) {
+                        self.battery_blink_visible = true;
+                        self.animation_manager.start(
+                            blink_id,
+                            animation::Tween::new(
+                                1.0,
+                                0.0,
+                                now,
+                                Duration::from_millis(500),
+                                animation::Easing::Linear,
+                            ),
+                        );
+                    }
+                } else {
+                    self.animation_manager.cancel(&blink_id, now);
+                    self.battery_blink_visible = false;
+                }
+                let blink_state_changed = blink_was_visible != self.battery_blink_visible;
+
                 let charging = snapshot.batteries.iter().any(|battery| {
                     battery.present
                         && matches!(
@@ -1713,6 +1965,21 @@ impl VantaShell {
                 let recovered = !snapshot.on_battery
                     || charging
                     || battery_percentage.is_some_and(|percentage| percentage >= 7.0);
+
+                if let Some(warning) = self
+                    .battery_warnings
+                    .observe(discharging_on_battery, battery_percentage)
+                {
+                    match warning {
+                        battery_warnings::BatteryWarning::Low(percentage) => {
+                            self._notification_worker.notify_battery_low(percentage);
+                        }
+                        battery_warnings::BatteryWarning::VeryLow(percentage) => {
+                            self._notification_worker
+                                .notify_battery_very_low(percentage);
+                        }
+                    }
+                }
 
                 if self.critical_battery_mode {
                     if self.critical_battery_profile_pending.is_none() {
@@ -1800,10 +2067,39 @@ impl VantaShell {
                     }
                 }
 
+                let battery_panel_changed = self.power_snapshot.as_ref().is_none_or(|previous| {
+                    previous.on_battery != snapshot.on_battery
+                        || previous
+                            .battery_percentage()
+                            .map(|value| value.round() as i16)
+                            != battery_percentage.map(|value| value.round() as i16)
+                        || previous.power_sources != snapshot.power_sources
+                        || previous
+                            .batteries
+                            .iter()
+                            .filter(|battery| battery.present)
+                            .map(|battery| (battery.state, battery.percentage.round() as i16))
+                            .collect::<Vec<_>>()
+                            != snapshot
+                                .batteries
+                                .iter()
+                                .filter(|battery| battery.present)
+                                .map(|battery| (battery.state, battery.percentage.round() as i16))
+                                .collect::<Vec<_>>()
+                });
+
                 let status_cleared = self.power_status.take().is_some();
                 self.power_snapshot = Some(snapshot);
 
-                capabilities_changed || status_cleared
+                if battery_panel_changed || blink_state_changed {
+                    self.draw_panel();
+                }
+
+                battery_panel_changed
+                    || blink_state_changed
+                    || capabilities_changed
+                    || profile_changed
+                    || status_cleared
             }
             power_worker::PowerEvent::ActionCompleted(action) => {
                 self.power_status = Some(format!("{action:?} request accepted"));
@@ -1874,6 +2170,12 @@ impl VantaShell {
         }
         if self.session_lock_sync_request_id == Some(event.request_id) {
             self.session_lock_sync_request_id = None;
+        }
+        if self.night_light_sync_request_id == Some(event.request_id) {
+            self.night_light_sync_request_id = None;
+        }
+        if self.location_sync_request_id == Some(event.request_id) {
+            self.location_sync_request_id = None;
         }
 
         let dock_request = self
@@ -1955,6 +2257,28 @@ impl VantaShell {
                     }
                 }
 
+                Some(ActionResult::NightLight {
+                    supported,
+                    enabled,
+                    temperature_kelvin,
+                }) => {
+                    self.night_light_supported = supported;
+                    self.night_light_enabled = enabled;
+                    self.night_light_temperature_kelvin = temperature_kelvin.clamp(1000, 6500);
+                    self.last_night_light_temperature_kelvin = None;
+                    if self.quick_settings_visible {
+                        self.request_quick_settings_redraw();
+                    }
+                }
+
+                Some(ActionResult::Location { supported, enabled }) => {
+                    self.location_supported = supported;
+                    self.location_enabled = enabled;
+                    if self.quick_settings_visible {
+                        self.request_quick_settings_redraw();
+                    }
+                }
+
                 Some(ActionResult::SessionLockRequest { requested }) => {
                     if requested {
                         self.session_lock_requested = true;
@@ -2017,6 +2341,8 @@ impl VantaShell {
                 self.controls_hovered,
                 false,
                 &render::calendar::date_label(),
+                self.power_snapshot.as_ref(),
+                self.battery_blink_visible,
                 &self.theme,
             );
         }
@@ -2100,26 +2426,62 @@ impl VantaShell {
         action: Option<render::quick_settings::ControlAction>,
     ) {
         match action {
-            Some(render::quick_settings::ControlAction::Close) => {
-                self.close_quick_settings();
-            }
-            Some(render::quick_settings::ControlAction::OpenWorkspaces) => {
-                self.quick_settings_expanded =
-                    render::quick_settings::ConnectivityPanel::Workspaces;
-                self.request_quick_settings_redraw();
-            }
-            Some(render::quick_settings::ControlAction::SwitchWorkspace(index)) => {
-                if index != self.active_workspace {
-                    if let Err(error) = self.ipc_client.request(Action::SwitchWorkspace { index }) {
-                        eprintln!("vanta-shell: workspace switch request failed: {error}");
+            Some(render::quick_settings::ControlAction::LockScreen) => {
+                if !self.session_lock_requested && self.session_lock_sync_request_id.is_none() {
+                    match self.ipc_client.request(Action::TakeSessionLockRequest) {
+                        Ok(request_id) => {
+                            self.session_lock_sync_request_id = Some(request_id);
+                        }
+                        Err(error) => {
+                            eprintln!("vanta-shell: cannot request session lock: {error}");
+                        }
                     }
                 }
-                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::None;
-                self.request_quick_settings_redraw();
             }
-            Some(render::quick_settings::ControlAction::CreateWorkspace) => {
-                if let Err(error) = self.ipc_client.request(Action::CreateWorkspace) {
-                    eprintln!("vanta-shell: workspace creation request failed: {error}");
+            Some(render::quick_settings::ControlAction::OpenSettings) => {
+                let settings = self.applications.iter().find(|application| {
+                    application.id.to_lowercase().contains("settings")
+                        || application.name.eq_ignore_ascii_case("Settings")
+                });
+
+                if let Some(application) = settings {
+                    if let Err(error) = self.queue_application_launch(application) {
+                        eprintln!("vanta-shell: cannot launch Settings: {error}");
+                    }
+                } else {
+                    eprintln!(
+                        "vanta-shell: Settings application is not in the application catalog"
+                    );
+                }
+            }
+            Some(render::quick_settings::ControlAction::CaptureScreenshot) => {
+                let result = (|| -> Result<PathBuf, String> {
+                    let home = std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .ok_or_else(|| "HOME is not set".to_owned())?;
+                    let directory = home.join("Pictures");
+                    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+
+                    let timestamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|error| error.to_string())?
+                        .as_secs();
+
+                    let path = directory.join(format!("Screenshot-{timestamp}.png"));
+                    Command::new("grim")
+                        .arg(&path)
+                        .spawn()
+                        .map_err(|error| format!("cannot start grim: {error}"))?;
+
+                    Ok(path)
+                })();
+
+                match result {
+                    Ok(path) => eprintln!(
+                        "vanta-shell: screenshot capture started: {}",
+                        path.display()
+                    ),
+                    Err(error) => eprintln!("vanta-shell: screenshot failed: {error}"),
                 }
             }
             Some(render::quick_settings::ControlAction::OpenWifiDetails) => {
@@ -2152,6 +2514,58 @@ impl VantaShell {
                     render::quick_settings::ConnectivityPanel::Brightness;
                 self.request_quick_settings_redraw();
             }
+            Some(render::quick_settings::ControlAction::OpenNightLight) => {
+                self.quick_settings_expanded =
+                    render::quick_settings::ConnectivityPanel::NightLight;
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::OpenPowerMode) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::PowerMode;
+                if let Err(error) = self.power_worker.refresh() {
+                    self.power_status = Some(error);
+                }
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::SetPowerProfile(profile)) => {
+                if let Err(error) = self.power_worker.set_profile(profile) {
+                    self.power_status = Some(format!("Could not set power profile: {error}"));
+                }
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::OpenLocation) => {
+                self.quick_settings_expanded = render::quick_settings::ConnectivityPanel::Location;
+                if self.location_sync_request_id.is_none() {
+                    match self.ipc_client.request(Action::GetLocationState) {
+                        Ok(request_id) => self.location_sync_request_id = Some(request_id),
+                        Err(error) => {
+                            eprintln!("vanta-shell: cannot refresh Location state: {error}")
+                        }
+                    }
+                }
+                self.request_quick_settings_redraw();
+            }
+            Some(render::quick_settings::ControlAction::ToggleLocation) => {
+                if self.location_supported {
+                    match self.ipc_client.request(Action::SetLocation {
+                        enabled: !self.location_enabled,
+                    }) {
+                        Ok(request_id) => self.location_sync_request_id = Some(request_id),
+                        Err(error) => eprintln!("vanta-shell: cannot toggle Location: {error}"),
+                    }
+                }
+            }
+            Some(render::quick_settings::ControlAction::ToggleNightLight) => {
+                if self.night_light_supported {
+                    if let Err(error) = self.ipc_client.request(Action::SetNightLight {
+                        enabled: !self.night_light_enabled,
+                        temperature_kelvin: self.night_light_temperature_kelvin,
+                    }) {
+                        eprintln!("vanta-shell: cannot toggle Night Light: {error}");
+                    }
+                }
+            }
+            // Slider changes are submitted once, on pointer release.
+            Some(render::quick_settings::ControlAction::SetNightLightTemperature(_)) => {}
             Some(render::quick_settings::ControlAction::OpenAppearance) => {
                 self.quick_settings_expanded =
                     render::quick_settings::ConnectivityPanel::Appearance;
@@ -2174,9 +2588,45 @@ impl VantaShell {
                 self.save_notification_preferences();
                 self.request_quick_settings_redraw();
             }
+            Some(render::quick_settings::ControlAction::SetAppearanceStyle(style)) => {
+                self.save_appearance_preferences(
+                    style,
+                    self.theme.appearance_accent,
+                    (self.theme.glass_intensity * 100.0 / 0.35).round() as u32,
+                );
+            }
+            Some(render::quick_settings::ControlAction::SetAppearanceAccent(accent)) => {
+                self.save_appearance_preferences(
+                    self.theme.appearance_style,
+                    accent,
+                    (self.theme.glass_intensity * 100.0 / 0.35).round() as u32,
+                );
+            }
+            Some(render::quick_settings::ControlAction::SetGlassIntensityPercent(percent)) => {
+                self.save_appearance_preferences(
+                    self.theme.appearance_style,
+                    self.theme.appearance_accent,
+                    percent,
+                );
+            }
             Some(render::quick_settings::ControlAction::SetNotificationMode(mode)) => {
                 eprintln!("vanta-shell: notification mode selected: {mode:?}");
                 self.notification_mode = mode;
+                let target = if mode == render::quick_settings::NotificationMode::Silent
+                    || self.control_state.airplane_mode
+                {
+                    1.0
+                } else {
+                    0.0
+                };
+                self.notification_bell_slash = self.animation_manager.retarget(
+                    animation::AnimationId::NotificationBellSlash,
+                    self.notification_bell_slash,
+                    target,
+                    Instant::now(),
+                    std::time::Duration::from_millis(220),
+                    animation::Easing::EaseInOutCubic,
+                );
 
                 if mode == render::quick_settings::NotificationMode::Sound {
                     notification_audio::play_notification_tone(
@@ -2244,6 +2694,7 @@ impl VantaShell {
             Some(
                 action @ (render::quick_settings::ControlAction::ToggleWifi
                 | render::quick_settings::ControlAction::ToggleBluetooth
+                | render::quick_settings::ControlAction::ToggleAirplaneMode
                 | render::quick_settings::ControlAction::ConnectWifi(_)
                 | render::quick_settings::ControlAction::ToggleMute
                 | render::quick_settings::ControlAction::SetVolumePercent(_)
@@ -2303,6 +2754,8 @@ impl VantaShell {
             None,
         );
 
+        self.quick_settings_height = render::quick_settings::overview_height(&self.control_state);
+
         layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
         layer.set_margin(8, 8, 0, 0);
         layer.set_exclusive_zone(0);
@@ -2310,9 +2763,12 @@ impl VantaShell {
         layer.set_size(self.quick_settings_width, self.quick_settings_height);
         layer.commit();
 
-        if self.quick_settings_pool.is_none() {
-            let pool_size =
-                self.quick_settings_width as usize * self.quick_settings_height as usize * 4;
+        let pool_size =
+            self.quick_settings_width as usize * self.quick_settings_height as usize * 4;
+        if let Some(pool) = self.quick_settings_pool.as_mut() {
+            pool.resize(pool_size)
+                .expect("resize quick settings shm pool on open");
+        } else {
             self.quick_settings_pool =
                 Some(SlotPool::new(pool_size, &self.shm).expect("quick settings shm pool"));
         }
@@ -2813,8 +3269,38 @@ impl VantaShell {
         self.source_mute_values.insert(source_name.to_owned(), from);
     }
 
+    fn sync_quick_settings_surface_size(&mut self) {
+        let target_height =
+            if self.quick_settings_expanded == render::quick_settings::ConnectivityPanel::None {
+                render::quick_settings::overview_height(&self.control_state)
+            } else {
+                QUICK_SETTINGS_HEIGHT
+            };
+
+        if target_height == self.quick_settings_height {
+            return;
+        }
+
+        self.quick_settings_height = target_height;
+
+        if let Some(layer) = self.quick_settings_layer.as_ref() {
+            layer.set_size(self.quick_settings_width, target_height);
+            layer.commit();
+        }
+
+        let pool_size = self.quick_settings_width as usize * target_height as usize * 4;
+        if let Some(pool) = self.quick_settings_pool.as_mut() {
+            pool.resize(pool_size)
+                .expect("resize quick settings shm pool");
+        }
+
+        // Wait for the layer-shell configure before drawing into the new size.
+        self.quick_settings_first_configure = true;
+    }
+
     fn request_quick_settings_redraw(&mut self) {
         if self.quick_settings_visible {
+            self.sync_quick_settings_surface_size();
             self.quick_settings_redraw_pending = true;
         }
     }
@@ -2884,8 +3370,6 @@ impl VantaShell {
                 &self.font_renderer,
                 width,
                 height,
-                self.workspace_count,
-                self.active_workspace,
                 &self.control_state,
                 self.power_snapshot.as_ref(),
                 self.power_status.as_deref(),
@@ -2893,11 +3377,18 @@ impl VantaShell {
                 &self.theme,
                 self.quick_settings_expanded,
                 self.notification_mode,
+                self.notification_bell_slash,
                 self.notification_preferences.volume_percent,
                 self.notification_preferences.duration_ms,
                 self.quick_settings_action_hovered.clone(),
                 self.quick_settings_action_pressed.clone(),
                 &self.source_mute_values,
+                self.night_light_supported,
+                self.night_light_enabled,
+                self.last_night_light_temperature_kelvin
+                    .unwrap_or(self.night_light_temperature_kelvin),
+                self.location_supported,
+                self.location_enabled,
                 self.quick_settings_entrance,
             );
 
@@ -4378,7 +4869,6 @@ impl PointerHandler for VantaShell {
                             self.quick_settings_height,
                             x,
                             y,
-                            self.workspace_count,
                             self.quick_settings_expanded,
                             &self.control_state,
                             self.power_snapshot.as_ref(),
@@ -4404,7 +4894,6 @@ impl PointerHandler for VantaShell {
                             self.quick_settings_height,
                             x,
                             y,
-                            self.workspace_count,
                             self.quick_settings_expanded,
                             &self.control_state,
                             self.power_snapshot.as_ref(),
@@ -4473,6 +4962,13 @@ impl PointerHandler for VantaShell {
                             self.last_brightness_slider_percent = None;
                             self.update_brightness_slider(x);
                         }
+                        Some(render::quick_settings::ControlAction::SetNightLightTemperature(
+                            _,
+                        )) => {
+                            self.night_light_slider_dragging = true;
+                            self.last_night_light_temperature_kelvin = None;
+                            self.update_night_light_slider(x);
+                        }
                         _ => {}
                     },
                     PointerEventKind::Motion { .. } if self.volume_slider_dragging => {
@@ -4501,6 +4997,9 @@ impl PointerHandler for VantaShell {
                     }
                     PointerEventKind::Motion { .. } if self.brightness_slider_dragging => {
                         self.update_brightness_slider(x);
+                    }
+                    PointerEventKind::Motion { .. } if self.night_light_slider_dragging => {
+                        self.update_night_light_slider(x);
                     }
                     _ => {}
                 }
@@ -4540,6 +5039,22 @@ impl PointerHandler for VantaShell {
                     }
                 }
 
+                if self.night_light_slider_dragging {
+                    if self.night_light_supported {
+                        if let Some(temperature_kelvin) = self.last_night_light_temperature_kelvin {
+                            if let Err(error) = self.ipc_client.request(Action::SetNightLight {
+                                enabled: self.night_light_enabled,
+                                temperature_kelvin,
+                            }) {
+                                eprintln!(
+                                    "vanta-shell: cannot set Night Light temperature: {error}"
+                                );
+                            }
+                        }
+                    }
+                }
+
+                self.night_light_slider_dragging = false;
                 self.volume_slider_dragging = false;
                 self.last_volume_slider_percent = None;
                 self.output_volume_slider_dragging = false;
@@ -4743,7 +5258,9 @@ impl PointerHandler for VantaShell {
                                         .add_city(&result.display_name(), &result.timezone)
                                     {
                                         if let Err(error) = self.world_clock_preferences.save() {
-                                            eprintln!("vanta-shell: failed to save World Clock cities: {error}");
+                                            eprintln!(
+                                                "vanta-shell: failed to save World Clock cities: {error}"
+                                            );
                                         }
                                         let _ = self
                                             .world_clock_update_sender
@@ -4890,6 +5407,9 @@ impl PointerHandler for VantaShell {
                     self.panel_height,
                     &self.font_renderer,
                     &date_label,
+                    self.workspace_count,
+                    self.active_workspace,
+                    self.power_snapshot.as_ref(),
                     x,
                     y,
                 );
@@ -4976,7 +5496,6 @@ impl PointerHandler for VantaShell {
                     self.quick_settings_height,
                     x,
                     y,
-                    self.workspace_count,
                     self.quick_settings_expanded,
                     &self.control_state,
                     self.power_snapshot.as_ref(),
@@ -4986,20 +5505,22 @@ impl PointerHandler for VantaShell {
                 if matches!(
                     &action,
                     Some(
-                        render::quick_settings::ControlAction::OpenWorkspaces
-                            | render::quick_settings::ControlAction::SwitchWorkspace(_)
-                            | render::quick_settings::ControlAction::OpenWifiDetails
+                        render::quick_settings::ControlAction::OpenWifiDetails
                             | render::quick_settings::ControlAction::OpenBluetoothDetails
                             | render::quick_settings::ControlAction::OpenEthernetDetails
                             | render::quick_settings::ControlAction::OpenBrightness
                             | render::quick_settings::ControlAction::OpenAppearance
                             | render::quick_settings::ControlAction::OpenNotifications
                             | render::quick_settings::ControlAction::SetNotificationMode(_)
+                            | render::quick_settings::ControlAction::SetAppearanceStyle(_)
+                            | render::quick_settings::ControlAction::SetAppearanceAccent(_)
+                            | render::quick_settings::ControlAction::SetGlassIntensityPercent(_)
                             | render::quick_settings::ControlAction::OpenKeyboardBacklight
                             | render::quick_settings::ControlAction::OpenPower
                             | render::quick_settings::ControlAction::BackToControls
                             | render::quick_settings::ControlAction::ToggleWifi
                             | render::quick_settings::ControlAction::ToggleBluetooth
+                            | render::quick_settings::ControlAction::ToggleAirplaneMode
                             | render::quick_settings::ControlAction::ToggleMute
                             | render::quick_settings::ControlAction::SetKeyboardBacklight(_)
                     )
@@ -5015,6 +5536,25 @@ impl PointerHandler for VantaShell {
             if panel_surface {
                 if date_clicked {
                     self.open_calendar(qh);
+                    continue;
+                }
+
+                if render::panel::workspace_hit_test(
+                    self.panel_width,
+                    self.panel_height,
+                    &self.font_renderer,
+                    self.workspace_count,
+                    self.active_workspace,
+                    x,
+                    y,
+                ) {
+                    if self.quick_settings_visible {
+                        self.close_quick_settings();
+                    }
+
+                    if let Err(error) = self.ipc_client.request(Action::ToggleOverview) {
+                        eprintln!("vanta-shell: could not toggle Overview: {error}");
+                    }
                     continue;
                 }
 
@@ -5295,10 +5835,11 @@ impl LayerShellHandler for VantaShell {
             // Layer-shell configure dimensions are compositor suggestions.
             // Accept non-zero dimensions immediately; retain requested values
             // for axes where the compositor suggests zero.
+            // Keep the requested content width. Some compositors suggest
+            // a wider width for right-anchored layer surfaces, which leaves
+            // unused space beside the fixed-width Quick Settings tiles.
             let configured_size = (
-                NonZeroU32::new(suggested_width)
-                    .map(NonZeroU32::get)
-                    .unwrap_or(requested_size.0),
+                requested_size.0,
                 NonZeroU32::new(suggested_height)
                     .map(NonZeroU32::get)
                     .unwrap_or(requested_size.1),

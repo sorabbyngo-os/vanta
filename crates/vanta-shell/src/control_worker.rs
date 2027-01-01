@@ -94,6 +94,15 @@ impl ControlWorker {
                     enabled: !state.bluetooth_powered,
                 })
             }
+            ControlAction::ToggleAirplaneMode => {
+                let state = self
+                    .latest_state
+                    .lock()
+                    .map_err(|_| "Controls state lock is poisoned".to_owned())?;
+                Some(ControlRequest::SetAirplaneMode {
+                    enabled: !state.airplane_mode,
+                })
+            }
             ControlAction::ToggleMute => {
                 let state = self
                     .latest_state
@@ -169,6 +178,7 @@ fn state_from_snapshot(snapshot: ControlSnapshot) -> ControlState {
         };
 
     ControlState {
+        airplane_mode: snapshot.controls.airplane_mode,
         wifi_enabled: snapshot.controls.wifi_enabled,
         wifi_connected: snapshot.controls.wifi_connected,
         bluetooth_powered: snapshot.controls.bluetooth_powered,

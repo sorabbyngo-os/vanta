@@ -22,6 +22,9 @@ pub struct Theme {
     pub quick_card: u32,
     pub quick_active: u32,
     pub quick_track: u32,
+    pub appearance_style: u32,
+    pub appearance_accent: u32,
+    pub glass_intensity: f32,
 }
 
 impl Default for Theme {
@@ -44,6 +47,9 @@ impl Default for Theme {
             quick_card: 0xFF34373B,
             quick_active: 0xFF45494E,
             quick_track: 0xFF555A61,
+            appearance_style: 0,
+            appearance_accent: 0,
+            glass_intensity: 0.13,
         }
     }
 }
@@ -95,6 +101,21 @@ impl Theme {
             quick_card: color("quick_card", defaults.quick_card)?,
             quick_active: color("quick_active", defaults.quick_active)?,
             quick_track: color("quick_track", defaults.quick_track)?,
+            appearance_style: object
+                .get("appearance_style")
+                .and_then(Value::as_u64)
+                .unwrap_or(defaults.appearance_style as u64)
+                .min(1) as u32,
+            appearance_accent: object
+                .get("appearance_accent")
+                .and_then(Value::as_u64)
+                .unwrap_or(defaults.appearance_accent as u64)
+                .min(8) as u32,
+            glass_intensity: object
+                .get("glass_intensity")
+                .and_then(Value::as_f64)
+                .unwrap_or(defaults.glass_intensity as f64)
+                .clamp(0.0, 0.35) as f32,
         })
     }
 }

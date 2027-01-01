@@ -3,8 +3,6 @@ use crate::widgets::button::{Button, ButtonState};
 use crate::widgets::slider::{Slider, SliderStyle};
 use crate::widgets::{card::Card, panel::Panel};
 
-const MAX_VISIBLE_WORKSPACES: u32 = 10;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConnectivityPanel {
     #[default]
@@ -15,10 +13,12 @@ pub enum ConnectivityPanel {
     Appearance,
     KeyboardBacklight,
     Power,
-    Workspaces,
     Brightness,
     Audio,
     Notifications,
+    NightLight,
+    PowerMode,
+    Location,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,20 +30,31 @@ pub enum NotificationMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlAction {
-    Close,
-    SwitchWorkspace(u32),
-    CreateWorkspace,
+    LockScreen,
+    OpenSettings,
+    CaptureScreenshot,
     ToggleWifi,
     ConnectWifi(String),
     ToggleBluetooth,
+    ToggleAirplaneMode,
     OpenWifiDetails,
     OpenBluetoothDetails,
     OpenEthernetDetails,
     OpenAppearance,
     OpenNotifications,
+    OpenNightLight,
+    ToggleNightLight,
+    OpenPowerMode,
+    SetPowerProfile(String),
+    OpenLocation,
+    ToggleLocation,
+    SetNightLightTemperature(u32),
     SetNotificationMode(NotificationMode),
     SetNotificationVolumePercent(u32),
     SetNotificationDurationMs(u32),
+    SetAppearanceStyle(u32),
+    SetAppearanceAccent(u32),
+    SetGlassIntensityPercent(u32),
     OpenKeyboardBacklight,
     OpenPower,
     RequestPowerAction(vanta_system::power::PowerAction),
@@ -62,7 +73,6 @@ pub enum ControlAction {
     SetSourceMuted { source_name: String, muted: bool },
     SetBrightnessPercent(u32),
     SetKeyboardBacklight(u32),
-    OpenWorkspaces,
 }
 
 pub use vanta_controls::ControlState;
@@ -163,13 +173,29 @@ pub fn apply_optimistic(state: &mut ControlState, action: ControlAction) {
     }
 }
 
+// Height required by the overview, including bottom breathing room.
+pub fn overview_height(state: &ControlState) -> u32 {
+    const UTILITY_Y: u32 = 282;
+    const TILE_HEIGHT: u32 = 40;
+    const TILE_GAP: u32 = 4;
+    const BOTTOM_PADDING: u32 = 20;
+
+    let second_row_y = UTILITY_Y + TILE_HEIGHT + TILE_GAP;
+    let third_row_y = if state.keyboard_backlight.is_some() {
+        second_row_y + TILE_HEIGHT + TILE_GAP
+    } else {
+        second_row_y
+    };
+    let fourth_row_y = third_row_y + TILE_HEIGHT + TILE_GAP;
+
+    fourth_row_y + TILE_HEIGHT + BOTTOM_PADDING
+}
+
 pub fn draw(
     canvas: &mut Canvas<'_>,
     font: &FontRenderer,
     width: u32,
     height: u32,
-    workspace_count: u32,
-    active_workspace: u32,
     state: &ControlState,
     power_snapshot: Option<&vanta_system::power::PowerSnapshot>,
     power_status: Option<&str>,
@@ -177,11 +203,17 @@ pub fn draw(
     colors: &Theme,
     expanded: ConnectivityPanel,
     notification_mode: NotificationMode,
+    notification_bell_slash: f32,
     notification_volume_percent: u32,
     notification_duration_ms: u32,
     action_hovered: Option<ControlAction>,
     action_pressed: Option<ControlAction>,
     source_mute_positions: &std::collections::HashMap<String, f32>,
+    night_light_supported: bool,
+    night_light_enabled: bool,
+    night_light_temperature_kelvin: u32,
+    location_supported: bool,
+    location_enabled: bool,
     entrance_progress: f32,
 ) {
     if width < 100 || height < 100 {
@@ -211,59 +243,227 @@ pub fn draw(
     .draw(canvas);
 
     // Header
-    if expanded == ConnectivityPanel::Workspaces {
-        font.draw_text(canvas, 18.0, 37.0, "Workspaces", colors.text, 20.0);
-        font.draw_text(
-            canvas,
-            19.0,
-            56.0,
-            "Choose a workspace",
-            colors.text_muted,
-            10.0,
-        );
+
+    // GNOME-style symbolic header controls.
+    let header_actions = [
+        ControlAction::OpenNotifications,
+        ControlAction::ToggleMute,
+        ControlAction::CaptureScreenshot,
+        ControlAction::OpenSettings,
+        ControlAction::LockScreen,
+        ControlAction::OpenPower,
+    ];
+
+    for (index, action) in header_actions.iter().enumerate() {
+        let x = w - 276.0 + index as f32 * 44.0;
+        let hovered = action_hovered.as_ref() == Some(action);
+        let pressed = action_pressed.as_ref() == Some(action);
+        let active = *action == ControlAction::ToggleMute && state.audio_muted;
+
+        Button {
+            x,
+            y: 8.0,
+            width: 40.0,
+            height: 40.0,
+            radius: 20.0,
+            state: if pressed {
+                ButtonState::Pressed
+            } else if active {
+                ButtonState::Active
+            } else if hovered {
+                ButtonState::Hovered
+            } else {
+                ButtonState::Normal
+            },
+            normal_color: 0x60343D49,
+            hovered_color: 0xFF465666,
+            pressed_color: 0xFF526477,
+            active_color: 0xFF286FA8,
+            disabled_color: 0x60343D49,
+        }
+        .draw(canvas);
+
+        let icon_name = match action {
+            ControlAction::OpenNotifications => "preferences-system-notifications-symbolic",
+            ControlAction::OpenPower => "system-shutdown-symbolic",
+            ControlAction::LockScreen => "system-lock-screen-symbolic",
+            ControlAction::OpenSettings => "preferences-system-symbolic",
+            ControlAction::CaptureScreenshot => "applets-screenshooter-symbolic",
+            ControlAction::ToggleMute if state.audio_muted => "audio-volume-muted-symbolic",
+            ControlAction::ToggleMute => "audio-volume-high-symbolic",
+            _ => continue,
+        };
+
+        if let Some(icon) = super::icon_cache::get_icon(Some(icon_name)) {
+            const DISPLAY_SIZE: u32 = 20;
+
+            let color = colors.text;
+            let color_alpha = (color >> 24) & 0xFF;
+            let red = (color >> 16) & 0xFF;
+            let green = (color >> 8) & 0xFF;
+            let blue = color & 0xFF;
+
+            let mut tinted = Vec::with_capacity((DISPLAY_SIZE * DISPLAY_SIZE * 4) as usize);
+
+            for target_y in 0..DISPLAY_SIZE {
+                let source_y = target_y * icon.size / DISPLAY_SIZE;
+
+                for target_x in 0..DISPLAY_SIZE {
+                    let source_x = target_x * icon.size / DISPLAY_SIZE;
+                    let offset = ((source_y * icon.size + source_x) * 4) as usize;
+                    let alpha = icon.pixels[offset + 3] as u32 * color_alpha / 255;
+
+                    tinted.extend_from_slice(&[
+                        ((blue * alpha + 127) / 255) as u8,
+                        ((green * alpha + 127) / 255) as u8,
+                        ((red * alpha + 127) / 255) as u8,
+                        alpha as u8,
+                    ]);
+                }
+            }
+
+            let icon_x = (x + 10.0) as u32;
+            let icon_y = 18;
+
+            canvas.blit_premultiplied(&tinted, DISPLAY_SIZE, DISPLAY_SIZE, icon_x, icon_y);
+
+            if action == &ControlAction::OpenNotifications {
+                let progress = notification_bell_slash.clamp(0.0, 1.0);
+
+                if progress > 0.001 {
+                    let mut slash = vec![0u8; (DISPLAY_SIZE * DISPLAY_SIZE * 4) as usize];
+
+                    let half_length = 7.0 * progress;
+                    let start_x = 10.0 - half_length;
+                    let start_y = 10.0 + half_length;
+                    let end_x = 10.0 + half_length;
+                    let end_y = 10.0 - half_length;
+
+                    let dx = end_x - start_x;
+                    let dy = end_y - start_y;
+                    let length_squared = dx * dx + dy * dy;
+
+                    for py in 0..DISPLAY_SIZE {
+                        for px in 0..DISPLAY_SIZE {
+                            let sx = px as f32 + 0.5;
+                            let sy = py as f32 + 0.5;
+
+                            let projection = if length_squared > 0.0 {
+                                (((sx - start_x) * dx + (sy - start_y) * dy) / length_squared)
+                                    .clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+
+                            let nearest_x = start_x + projection * dx;
+                            let nearest_y = start_y + projection * dy;
+
+                            let distance =
+                                ((sx - nearest_x).powi(2) + (sy - nearest_y).powi(2)).sqrt();
+
+                            let coverage = (1.25 - distance).clamp(0.0, 1.0);
+
+                            if coverage <= 0.0 {
+                                continue;
+                            }
+
+                            let alpha = (((color >> 24) & 0xFF) as f32 * coverage)
+                                .round()
+                                .clamp(0.0, 255.0);
+
+                            let offset = ((py * DISPLAY_SIZE + px) * 4) as usize;
+
+                            slash[offset] = ((color & 0xFF) as f32 * alpha / 255.0).round() as u8;
+
+                            slash[offset + 1] =
+                                (((color >> 8) & 0xFF) as f32 * alpha / 255.0).round() as u8;
+
+                            slash[offset + 2] =
+                                (((color >> 16) & 0xFF) as f32 * alpha / 255.0).round() as u8;
+
+                            slash[offset + 3] = alpha as u8;
+                        }
+                    }
+
+                    canvas.blit_premultiplied(&slash, DISPLAY_SIZE, DISPLAY_SIZE, icon_x, icon_y);
+                }
+            }
+        }
     }
 
-    let mute_hovered = action_hovered == Some(ControlAction::ToggleMute);
-    let mute_pressed = action_pressed == Some(ControlAction::ToggleMute);
-    let mute_active = state.audio_muted;
+    // Informational Airplane Mode status indicator.
+    if state.airplane_mode {
+        if let Some(icon) = super::icon_cache::get_icon(Some("airplane-mode-symbolic")) {
+            const DISPLAY_SIZE: u32 = 20;
+            let color = colors.text;
+            let color_alpha = (color >> 24) & 0xFF;
+            let red = (color >> 16) & 0xFF;
+            let green = (color >> 8) & 0xFF;
+            let blue = color & 0xFF;
+            let mut tinted = Vec::with_capacity((DISPLAY_SIZE * DISPLAY_SIZE * 4) as usize);
 
-    Button {
-        x: w - 118.0,
-        y: 14.0,
-        width: 62.0,
-        height: 30.0,
-        radius: 15.0,
-        state: if mute_pressed {
-            ButtonState::Pressed
-        } else if mute_active {
-            ButtonState::Active
-        } else if mute_hovered {
-            ButtonState::Hovered
-        } else {
-            ButtonState::Normal
-        },
-        normal_color: 0xFF343D49,
-        hovered_color: 0xFF465666,
-        pressed_color: 0xFF465666,
-        active_color: 0xFF286FA8,
-        disabled_color: 0xFF343D49,
+            for target_y in 0..DISPLAY_SIZE {
+                let source_y = target_y * icon.size / DISPLAY_SIZE;
+                for target_x in 0..DISPLAY_SIZE {
+                    let source_x = target_x * icon.size / DISPLAY_SIZE;
+                    let offset = ((source_y * icon.size + source_x) * 4) as usize;
+                    let alpha = icon.pixels[offset + 3] as u32 * color_alpha / 255;
+                    tinted.extend_from_slice(&[
+                        ((blue * alpha + 127) / 255) as u8,
+                        ((green * alpha + 127) / 255) as u8,
+                        ((red * alpha + 127) / 255) as u8,
+                        alpha as u8,
+                    ]);
+                }
+            }
+
+            let icon_x = (w - 296.0).max(0.0) as u32;
+            canvas.blit_premultiplied(&tinted, DISPLAY_SIZE, DISPLAY_SIZE, icon_x, 18);
+        }
     }
-    .draw(canvas);
-    font.draw_text(
-        canvas,
-        w - 107.0,
-        33.0,
-        if state.audio_muted { "Unmute" } else { "Mute" },
-        colors.text,
-        9.0,
-    );
 
-    canvas.rounded_rect_f(w - 50.0, 14.0, 44.0, 30.0, 15.0, 0x704A4A52);
-    font.draw_text(canvas, w - 44.0, 33.0, "Close", colors.text, 9.0);
+    // Night Light status indicator, synchronized with the active system state.
+    if night_light_enabled {
+        if let Some(icon) = super::icon_cache::get_icon(Some("night-light-symbolic")) {
+            const DISPLAY_SIZE: u32 = 20;
+            let color = colors.text;
+            let color_alpha = (color >> 24) & 0xFF;
+            let red = (color >> 16) & 0xFF;
+            let green = (color >> 8) & 0xFF;
+            let blue = color & 0xFF;
+            let mut tinted = Vec::with_capacity((DISPLAY_SIZE * DISPLAY_SIZE * 4) as usize);
 
-    // Expanded connectivity screens replace the controls instead of
-    // appearing underneath them.
-    if expanded == ConnectivityPanel::Workspaces {
+            for target_y in 0..DISPLAY_SIZE {
+                let source_y = target_y * icon.size / DISPLAY_SIZE;
+                for target_x in 0..DISPLAY_SIZE {
+                    let source_x = target_x * icon.size / DISPLAY_SIZE;
+                    let offset = ((source_y * icon.size + source_x) * 4) as usize;
+                    let alpha = icon.pixels[offset + 3] as u32 * color_alpha / 255;
+                    tinted.extend_from_slice(&[
+                        ((blue * alpha + 127) / 255) as u8,
+                        ((green * alpha + 127) / 255) as u8,
+                        ((red * alpha + 127) / 255) as u8,
+                        alpha as u8,
+                    ]);
+                }
+            }
+
+            let icon_x = (w - 320.0).max(0.0) as u32;
+            canvas.blit_premultiplied(&tinted, DISPLAY_SIZE, DISPLAY_SIZE, icon_x, 18);
+        }
+    }
+
+    // Legacy connectivity screens use their dedicated early renderer.
+    // Audio, Appearance, Brightness and Notifications use draw_feature_popup
+    // below so their full feature content and controls remain available.
+    if matches!(
+        expanded,
+        ConnectivityPanel::Wifi
+            | ConnectivityPanel::Bluetooth
+            | ConnectivityPanel::Ethernet
+            | ConnectivityPanel::KeyboardBacklight
+            | ConnectivityPanel::Power
+    ) {
         canvas.rounded_rect_f(16.0, 72.0, 112.0, 36.0, 16.0, 0x704A4A52);
         font.draw_text(canvas, 29.0, 95.0, "< Controls", colors.text, 11.0);
 
@@ -400,24 +600,7 @@ pub fn draw(
                     }
                 }
             }
-            ConnectivityPanel::Appearance => {
-                font.draw_text(
-                    canvas,
-                    20.0,
-                    139.0,
-                    "Display preferences",
-                    colors.text,
-                    13.0,
-                );
-                font.draw_text(
-                    canvas,
-                    20.0,
-                    164.0,
-                    "Theme options will be added here.",
-                    colors.text_muted,
-                    10.0,
-                );
-            }
+            ConnectivityPanel::Appearance => {}
             ConnectivityPanel::Ethernet => {
                 font.draw_text(canvas, 36.0, 132.0, "WIRED NETWORK", colors.text_muted, 9.0);
                 canvas.rounded_rect_f(260.0, 88.0, 76.0, 28.0, 14.0, colors.quick_active);
@@ -516,65 +699,13 @@ pub fn draw(
                     10.0,
                 );
             }
-            ConnectivityPanel::Workspaces => {
-                canvas.rounded_rect_f(10.0, 116.0, w - 20.0, h - 128.0, 22.0, 0xE92B313B);
-                font.draw_text(canvas, 20.0, 139.0, "Choose workspace", colors.text, 13.0);
-                font.draw_text(
-                    canvas,
-                    20.0,
-                    153.0,
-                    &format!("{} available", workspace_count),
-                    colors.text_muted,
-                    9.0,
-                );
-
-                for index in 0..workspace_count.min(MAX_VISIBLE_WORKSPACES) {
-                    let column = index % 5;
-                    let row = index / 5;
-                    let x = 16.0 + column as f32 * 69.0;
-                    let y = 166.0 + row as f32 * 42.0;
-                    let active = index == active_workspace;
-
-                    canvas.rounded_rect_f(
-                        x,
-                        y,
-                        62.0,
-                        34.0,
-                        12.0,
-                        if active {
-                            0xFF287FC5
-                        } else {
-                            colors.quick_card
-                        },
-                    );
-                    font.draw_text(
-                        canvas,
-                        x + 27.0,
-                        y + 22.0,
-                        &format!("{}", index + 1),
-                        colors.text,
-                        14.0,
-                    );
-
-                    if active {
-                        canvas.rounded_rect_f(x + 24.0, y + 28.0, 14.0, 2.0, 1.0, colors.accent);
-                    }
-                }
-
-                canvas.rounded_rect_f(16.0, 260.0, 344.0, 36.0, 18.0, colors.quick_active);
-                font.draw_text(
-                    canvas,
-                    29.0,
-                    283.0,
-                    "+  Create workspace",
-                    colors.text,
-                    11.0,
-                );
-            }
             ConnectivityPanel::None
             | ConnectivityPanel::Brightness
             | ConnectivityPanel::Audio
-            | ConnectivityPanel::Notifications => {
+            | ConnectivityPanel::Notifications
+            | ConnectivityPanel::NightLight
+            | ConnectivityPanel::PowerMode
+            | ConnectivityPanel::Location => {
                 unreachable!()
             }
         }
@@ -713,6 +844,9 @@ pub fn draw(
     let output_volume = state.output_volume_percent.min(150);
 
     canvas.rounded_rect_f(16.0, output_y, 344.0, 56.0, 18.0, 0xB8323944);
+
+    // Narrow, integrated affordance for opening the audio controls.
+
     font.draw_text(
         canvas,
         28.0,
@@ -729,22 +863,23 @@ pub fn draw(
     };
     font.draw_text(
         canvas,
-        296.0,
+        260.0,
         output_y + 21.0,
         &output_label,
         colors.text_muted,
-        11.0,
+        9.0,
     );
+    font.draw_text(canvas, 338.0, output_y + 36.0, "›", colors.text, 19.0);
 
     if output_available {
         Slider {
             x: 44.0,
             y: output_y + 37.0,
-            width: 288.0,
+            width: 268.0,
             value: output_volume,
             max: 150,
             accent_color: colors.accent,
-            style: SliderStyle::Standard,
+            style: SliderStyle::OutputVolume,
         }
         .draw(canvas);
     }
@@ -787,31 +922,17 @@ pub fn draw(
         .draw(canvas);
     }
 
-    // Keep the utility area as a two-row grid. Compress it when many
-    // output devices reduce the remaining vertical space.
-    let compact_tiles = utility_y + 84.0 > h - 8.0;
+    // Keep the utility area compact when output devices reduce vertical space.
+    let compact_rows = if state.keyboard_backlight.is_some() {
+        172.0
+    } else {
+        128.0
+    };
+    let compact_tiles = utility_y + compact_rows > h - 8.0;
     let tile_height = if compact_tiles { 30.0 } else { 40.0 };
     let second_row_y = utility_y + tile_height + 4.0;
 
-    let mut tiles = vec![
-        (
-            16.0,
-            utility_y,
-            166.0,
-            tile_height,
-            "Audio",
-            ControlAction::OpenAudio,
-        ),
-        (
-            194.0,
-            utility_y,
-            166.0,
-            tile_height,
-            "Workspaces",
-            ControlAction::OpenWorkspaces,
-        ),
-    ];
-
+    let mut tiles = Vec::new();
     if state.keyboard_backlight.is_some() {
         tiles.push((
             16.0,
@@ -821,26 +942,25 @@ pub fn draw(
             "Keyboard backlight",
             ControlAction::OpenKeyboardBacklight,
         ));
-        tiles.push((
-            194.0,
-            second_row_y,
-            166.0,
-            tile_height,
-            "Power",
-            ControlAction::OpenPower,
-        ));
-    } else {
-        tiles.push((
-            16.0,
-            second_row_y,
-            166.0,
-            tile_height,
-            "Power",
-            ControlAction::OpenPower,
-        ));
     }
 
-    let third_row_y = second_row_y + tile_height + 4.0;
+    let third_row_y = if state.keyboard_backlight.is_some() {
+        second_row_y + tile_height + 4.0
+    } else {
+        second_row_y
+    };
+    tiles.push((
+        194.0,
+        second_row_y,
+        166.0,
+        tile_height,
+        if state.airplane_mode {
+            "Airplane: On"
+        } else {
+            "Airplane: Off"
+        },
+        ControlAction::ToggleAirplaneMode,
+    ));
     tiles.push((
         16.0,
         third_row_y,
@@ -854,8 +974,48 @@ pub fn draw(
         third_row_y,
         166.0,
         tile_height,
-        "Notifications",
-        ControlAction::OpenNotifications,
+        if !night_light_supported {
+            "Night Light: N/A"
+        } else if night_light_enabled {
+            "Night Light: On"
+        } else {
+            "Night Light: Off"
+        },
+        ControlAction::OpenNightLight,
+    ));
+
+    let fourth_row_y = third_row_y + tile_height + 4.0;
+    let active_profile = power_snapshot
+        .and_then(|snapshot| snapshot.profiles.as_ref())
+        .map(|profiles| profiles.active_profile.as_str());
+    let power_mode_label = match active_profile {
+        Some("performance") => "Power mode: Performance",
+        Some("balanced") => "Power mode: Balanced",
+        Some("power-saver") => "Power mode: Saver",
+        Some(_) => "Power mode: Other",
+        None => "Power mode: Checking",
+    };
+    tiles.push((
+        16.0,
+        fourth_row_y,
+        166.0,
+        tile_height,
+        power_mode_label,
+        ControlAction::OpenPowerMode,
+    ));
+    tiles.push((
+        194.0,
+        fourth_row_y,
+        166.0,
+        tile_height,
+        if !location_supported {
+            "Location: N/A"
+        } else if location_enabled {
+            "Location: On"
+        } else {
+            "Location: Off"
+        },
+        ControlAction::OpenLocation,
     ));
 
     for (x, y, tile_width, tile_height, label, action) in tiles {
@@ -919,6 +1079,11 @@ pub fn draw(
             notification_volume_percent,
             notification_duration_ms,
             source_mute_positions,
+            night_light_supported,
+            night_light_enabled,
+            night_light_temperature_kelvin,
+            location_supported,
+            location_enabled,
         );
     }
     canvas.multiply_opacity(entrance_progress);
@@ -1008,8 +1173,11 @@ fn feature_popup_height(
                 174.0
             }
         }
-        ConnectivityPanel::Appearance => 174.0,
+        ConnectivityPanel::Appearance => 342.0,
         ConnectivityPanel::Notifications => 344.0,
+        ConnectivityPanel::NightLight => 270.0,
+        ConnectivityPanel::PowerMode => 320.0,
+        ConnectivityPanel::Location => 240.0,
         ConnectivityPanel::Power => {
             if power_confirmation.is_some() {
                 338.0
@@ -1020,7 +1188,7 @@ fn feature_popup_height(
         ConnectivityPanel::Audio => {
             AudioLayout::new(state.outputs.len(), state.inputs.len()).content_bottom
         }
-        ConnectivityPanel::None | ConnectivityPanel::Workspaces => 174.0,
+        ConnectivityPanel::None => 174.0,
     };
 
     ((content_bottom + 20.0 - 76.0).max(120.0)).min((height as f32 - 96.0).max(120.0))
@@ -1041,6 +1209,11 @@ fn draw_feature_popup(
     notification_volume_percent: u32,
     notification_duration_ms: u32,
     source_mute_positions: &std::collections::HashMap<String, f32>,
+    night_light_supported: bool,
+    night_light_enabled: bool,
+    night_light_temperature_kelvin: u32,
+    location_supported: bool,
+    location_enabled: bool,
 ) {
     let popup_x = 20.0;
     let popup_y = 76.0;
@@ -1074,7 +1247,10 @@ fn draw_feature_popup(
         ConnectivityPanel::Brightness => "Brightness",
         ConnectivityPanel::Audio => "Audio",
         ConnectivityPanel::Notifications => "Notifications",
-        ConnectivityPanel::None | ConnectivityPanel::Workspaces => return,
+        ConnectivityPanel::NightLight => "Night Light",
+        ConnectivityPanel::PowerMode => "Power mode",
+        ConnectivityPanel::Location => "Location",
+        ConnectivityPanel::None => return,
     };
     font.draw_text(
         canvas,
@@ -1473,13 +1649,6 @@ fn draw_feature_popup(
                 );
             }
 
-            let status = match notification_mode {
-                NotificationMode::Sound => "Sound alerts enabled.",
-                NotificationMode::Silent => "Visual notification banners only.",
-            };
-
-            font.draw_text(canvas, 36.0, 210.0, status, colors.text, 9.0);
-
             font.draw_text(
                 canvas,
                 36.0,
@@ -1517,32 +1686,263 @@ fn draw_feature_popup(
                 style: crate::widgets::slider::SliderStyle::Standard,
             }
             .draw(canvas);
-            font.draw_text(
-                canvas,
-                36.0,
-                232.0,
-                "Mode applies for this session.",
-                colors.text_muted,
-                8.0,
-            );
         }
         ConnectivityPanel::Appearance => {
-            font.draw_text(
-                canvas,
-                36.0,
-                144.0,
-                "DISPLAY PREFERENCES",
-                colors.text_muted,
-                9.0,
+            font.draw_text(canvas, 36.0, 139.0, "THEME STYLE", colors.text_muted, 9.0);
+
+            let dark_selected = colors.appearance_style == 0;
+            canvas.rounded_rect_f(
+                32.0,
+                150.0,
+                148.0,
+                38.0,
+                12.0,
+                if dark_selected {
+                    colors.quick_active
+                } else {
+                    colors.quick_card
+                },
             );
+            canvas.rounded_rect_f(
+                192.0,
+                150.0,
+                152.0,
+                38.0,
+                12.0,
+                if !dark_selected {
+                    colors.quick_active
+                } else {
+                    colors.quick_card
+                },
+            );
+            font.draw_text(canvas, 88.0, 174.0, "Dark", colors.text, 11.0);
+            font.draw_text(canvas, 246.0, 174.0, "Light", colors.text, 11.0);
+
+            font.draw_text(canvas, 36.0, 211.0, "ACCENT COLOUR", colors.text_muted, 9.0);
+            let palette = [
+                0xFF3584E4, 0xFF2190A4, 0xFF3A944A, 0xFFC88800, 0xFFE66100, 0xFFE01B24, 0xFFD56199,
+                0xFF9141AC, 0xFF6E7B8B,
+            ];
+            for (index, colour) in palette.iter().enumerate() {
+                let col = index % 3;
+                let row = index / 3;
+                let x = 36.0 + col as f32 * 104.0;
+                let y = 222.0 + row as f32 * 27.0;
+                canvas.rounded_rect_f(x, y, 88.0, 19.0, 7.0, *colour);
+                if index as u32 == colors.appearance_accent {
+                    canvas.rounded_rect_f(x + 36.0, y + 5.0, 16.0, 9.0, 4.0, 0xFFFFFFFF);
+                }
+            }
+
+            let glass_percent = (colors.glass_intensity * 100.0 / 0.35)
+                .round()
+                .clamp(0.0, 100.0) as u32;
             font.draw_text(
                 canvas,
                 36.0,
-                174.0,
-                "Theme options will be added here.",
+                314.0,
+                &format!("GLASS INTENSITY  {}%", glass_percent),
                 colors.text,
                 10.0,
             );
+            crate::widgets::slider::Slider {
+                x: 44.0,
+                y: 322.0,
+                width: 288.0,
+                value: glass_percent,
+                max: 100,
+                accent_color: colors.accent,
+                style: crate::widgets::slider::SliderStyle::Standard,
+            }
+            .draw(canvas);
+        }
+        ConnectivityPanel::NightLight => {
+            if !night_light_supported {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    154.0,
+                    "Night Light is unavailable on this display.",
+                    colors.text_muted,
+                    10.0,
+                );
+            } else {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    136.0,
+                    "WARM DISPLAY COLOURS",
+                    colors.text_muted,
+                    9.0,
+                );
+
+                canvas.rounded_rect_f(
+                    32.0,
+                    150.0,
+                    312.0,
+                    42.0,
+                    13.0,
+                    if night_light_enabled {
+                        colors.quick_active
+                    } else {
+                        colors.quick_card
+                    },
+                );
+                font.draw_text(canvas, 46.0, 176.0, "Night Light", colors.text, 11.0);
+
+                crate::widgets::switch::Switch {
+                    x: 286.0,
+                    y: 161.0,
+                    width: 46.0,
+                    height: 20.0,
+                    position: if night_light_enabled { 1.0 } else { 0.0 },
+                    track_color: if night_light_enabled {
+                        colors.accent
+                    } else {
+                        colors.quick_card
+                    },
+                    thumb_color: 0xFFF5F7FA,
+                }
+                .draw(canvas);
+
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    218.0,
+                    &format!("Colour temperature  {} K", night_light_temperature_kelvin),
+                    colors.text,
+                    10.0,
+                );
+                Slider {
+                    x: 44.0,
+                    y: 238.0,
+                    width: 288.0,
+                    value: night_light_temperature_kelvin.saturating_sub(1000),
+                    max: 5500,
+                    accent_color: colors.accent,
+                    style: SliderStyle::Standard,
+                }
+                .draw(canvas);
+
+                font.draw_text(canvas, 44.0, 266.0, "Warmer", colors.text_muted, 8.0);
+                font.draw_text(canvas, 294.0, 266.0, "Cooler", colors.text_muted, 8.0);
+            }
+        }
+        ConnectivityPanel::PowerMode => {
+            let profiles = power_snapshot.and_then(|snapshot| snapshot.profiles.as_ref());
+            if let Some(profiles) = profiles {
+                let options = [
+                    ("performance", "Performance", "Maximum responsiveness"),
+                    (
+                        "balanced",
+                        "Balanced",
+                        "Everyday performance and efficiency",
+                    ),
+                    (
+                        "power-saver",
+                        "Power saver",
+                        "Reduce power use and extend battery life",
+                    ),
+                ];
+                let mut row_y = 140.0;
+                for (name, label, description) in options {
+                    if profiles.profiles.iter().any(|profile| profile.name == name) {
+                        let active = profiles.active_profile == name;
+                        canvas.rounded_rect_f(
+                            32.0,
+                            row_y,
+                            312.0,
+                            48.0,
+                            13.0,
+                            if active {
+                                colors.quick_active
+                            } else {
+                                colors.quick_card
+                            },
+                        );
+                        font.draw_text(canvas, 46.0, row_y + 20.0, label, colors.text, 11.0);
+                        font.draw_text(
+                            canvas,
+                            46.0,
+                            row_y + 36.0,
+                            description,
+                            colors.text_muted,
+                            8.0,
+                        );
+                        if active {
+                            font.draw_text(canvas, 316.0, row_y + 29.0, "✓", colors.text, 12.0);
+                        }
+                        row_y += 56.0;
+                    }
+                }
+                if profiles.profiles.is_empty() {
+                    font.draw_text(
+                        canvas,
+                        36.0,
+                        158.0,
+                        "No power profiles are available.",
+                        colors.text_muted,
+                        10.0,
+                    );
+                }
+            } else {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    158.0,
+                    "Checking available power profiles…",
+                    colors.text_muted,
+                    10.0,
+                );
+            }
+        }
+        ConnectivityPanel::Location => {
+            if !location_supported {
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    158.0,
+                    "Location Services are unavailable in this session.",
+                    colors.text_muted,
+                    10.0,
+                );
+            } else {
+                canvas.rounded_rect_f(
+                    32.0,
+                    150.0,
+                    312.0,
+                    42.0,
+                    13.0,
+                    if location_enabled {
+                        colors.quick_active
+                    } else {
+                        colors.quick_card
+                    },
+                );
+                font.draw_text(canvas, 46.0, 176.0, "Location Services", colors.text, 11.0);
+                crate::widgets::switch::Switch {
+                    x: 286.0,
+                    y: 161.0,
+                    width: 46.0,
+                    height: 20.0,
+                    position: if location_enabled { 1.0 } else { 0.0 },
+                    track_color: if location_enabled {
+                        colors.accent
+                    } else {
+                        colors.quick_card
+                    },
+                    thumb_color: 0xFFF5F7FA,
+                }
+                .draw(canvas);
+                font.draw_text(
+                    canvas,
+                    36.0,
+                    222.0,
+                    "Allow system services to use device location",
+                    colors.text_muted,
+                    9.0,
+                );
+            }
         }
         ConnectivityPanel::Power => {
             use vanta_system::power::{PowerAction, PowerActionCapability};
@@ -1694,7 +2094,7 @@ fn draw_feature_popup(
                 }
             }
         }
-        ConnectivityPanel::None | ConnectivityPanel::Workspaces => {}
+        ConnectivityPanel::None => {}
     }
 }
 
@@ -1823,16 +2223,12 @@ pub fn hit_test(
     height: u32,
     x: f64,
     y: f64,
-    workspace_count: u32,
     expanded: ConnectivityPanel,
     state: &ControlState,
     power_snapshot: Option<&vanta_system::power::PowerSnapshot>,
     power_confirmation: Option<vanta_system::power::PowerAction>,
 ) -> Option<ControlAction> {
-    if !matches!(
-        expanded,
-        ConnectivityPanel::None | ConnectivityPanel::Workspaces
-    ) {
+    if !matches!(expanded, ConnectivityPanel::None) {
         let inside_popup = (20.0..(width as f64 - 20.0)).contains(&x)
             && (76.0..(76.0
                 + feature_popup_height(height, state, expanded, power_confirmation) as f64))
@@ -1843,46 +2239,20 @@ pub fn hit_test(
         }
     }
 
-    let close_left = width.saturating_sub(50) as f64;
-    let close_right = width.saturating_sub(6) as f64;
+    let header_actions = [
+        ControlAction::OpenNotifications,
+        ControlAction::ToggleMute,
+        ControlAction::CaptureScreenshot,
+        ControlAction::OpenSettings,
+        ControlAction::LockScreen,
+        ControlAction::OpenPower,
+    ];
 
-    if (close_left..close_right).contains(&x) && (14.0..44.0).contains(&y) {
-        return Some(ControlAction::Close);
-    }
-
-    let mute_left = width.saturating_sub(118) as f64;
-    let mute_right = width.saturating_sub(56) as f64;
-    if (mute_left..mute_right).contains(&x) && (14.0..44.0).contains(&y) {
-        return Some(ControlAction::ToggleMute);
-    }
-
-    if expanded == ConnectivityPanel::Workspaces {
-        if (16.0..128.0).contains(&x) && (72.0..108.0).contains(&y) {
-            return Some(ControlAction::BackToControls);
+    for (index, action) in header_actions.into_iter().enumerate() {
+        let left = width.saturating_sub(276) as f64 + index as f64 * 44.0;
+        if (left..left + 40.0).contains(&x) && (8.0..48.0).contains(&y) {
+            return Some(action);
         }
-
-        if (16.0..360.0).contains(&x) && (166.0..242.0).contains(&y) {
-            let column = ((x - 16.0) / 69.0) as u32;
-            let row = ((y - 166.0) / 42.0) as u32;
-            let local_x = (x - 16.0) - column as f64 * 69.0;
-            let local_y = (y - 166.0) - row as f64 * 42.0;
-            let index = row * 5 + column;
-
-            if column < 5
-                && row < 2
-                && local_x < 62.0
-                && local_y < 34.0
-                && index < workspace_count.min(MAX_VISIBLE_WORKSPACES)
-            {
-                return Some(ControlAction::SwitchWorkspace(index));
-            }
-        }
-
-        if (16.0..360.0).contains(&x) && (260.0..296.0).contains(&y) {
-            return Some(ControlAction::CreateWorkspace);
-        }
-
-        return None;
     }
 
     if expanded != ConnectivityPanel::None {
@@ -2010,7 +2380,77 @@ pub fn hit_test(
                     return Some(ControlAction::SetNotificationMode(NotificationMode::Silent));
                 }
             }
-            ConnectivityPanel::Appearance => {}
+            ConnectivityPanel::Appearance => {
+                if (36.0..180.0).contains(&x) && (150.0..190.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceStyle(0));
+                }
+                if (192.0..344.0).contains(&x) && (150.0..190.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceStyle(1));
+                }
+                if (36.0..124.0).contains(&x) && (222.0..241.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(0));
+                }
+                if (140.0..228.0).contains(&x) && (222.0..241.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(1));
+                }
+                if (244.0..332.0).contains(&x) && (222.0..241.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(2));
+                }
+                if (36.0..124.0).contains(&x) && (249.0..268.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(3));
+                }
+                if (140.0..228.0).contains(&x) && (249.0..268.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(4));
+                }
+                if (244.0..332.0).contains(&x) && (249.0..268.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(5));
+                }
+                if (36.0..124.0).contains(&x) && (276.0..295.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(6));
+                }
+                if (140.0..228.0).contains(&x) && (276.0..295.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(7));
+                }
+                if (244.0..332.0).contains(&x) && (276.0..295.0).contains(&y) {
+                    return Some(ControlAction::SetAppearanceAccent(8));
+                }
+                if (36.0..340.0).contains(&x) && (310.0..340.0).contains(&y) {
+                    let percent = (((x - 44.0) / 288.0) * 100.0).round().clamp(0.0, 100.0) as u32;
+                    return Some(ControlAction::SetGlassIntensityPercent(percent));
+                }
+            }
+            ConnectivityPanel::NightLight => {
+                if (282.0..340.0).contains(&x) && (154.0..188.0).contains(&y) {
+                    return Some(ControlAction::ToggleNightLight);
+                }
+                if (44.0..332.0).contains(&x) && (226.0..254.0).contains(&y) {
+                    let temperature = (1000.0 + ((x - 44.0) / 288.0) * 5500.0)
+                        .round()
+                        .clamp(1000.0, 6500.0) as u32;
+                    return Some(ControlAction::SetNightLightTemperature(temperature));
+                }
+            }
+            ConnectivityPanel::PowerMode => {
+                if let Some(profiles) =
+                    power_snapshot.and_then(|snapshot| snapshot.profiles.as_ref())
+                {
+                    let options = ["performance", "balanced", "power-saver"];
+                    let mut row_y = 140.0;
+                    for name in options {
+                        if profiles.profiles.iter().any(|profile| profile.name == name) {
+                            if (32.0..344.0).contains(&x) && (row_y..row_y + 48.0).contains(&y) {
+                                return Some(ControlAction::SetPowerProfile(name.to_string()));
+                            }
+                            row_y += 56.0;
+                        }
+                    }
+                }
+            }
+            ConnectivityPanel::Location => {
+                if (282.0..340.0).contains(&x) && (154.0..188.0).contains(&y) {
+                    return Some(ControlAction::ToggleLocation);
+                }
+            }
             ConnectivityPanel::Power => {
                 use vanta_system::power::{PowerAction, PowerActionCapability};
 
@@ -2043,7 +2483,7 @@ pub fn hit_test(
                     }
                 }
             }
-            ConnectivityPanel::None | ConnectivityPanel::Workspaces => unreachable!(),
+            ConnectivityPanel::None => unreachable!(),
         }
 
         // Consume clicks on the popup surface; never fall through to controls below.
@@ -2097,11 +2537,15 @@ pub fn hit_test(
 
     let output_y = 154.0_f64;
     if (16.0..360.0).contains(&x) && (output_y..output_y + 56.0).contains(&y) {
+        if (328.0..360.0).contains(&x) {
+            return Some(ControlAction::OpenAudio);
+        }
+
         if !state.outputs.is_empty()
-            && (44.0..332.0).contains(&x)
+            && (44.0..312.0).contains(&x)
             && (output_y + 32.0..output_y + 47.0).contains(&y)
         {
-            let percent = (((x - 44.0) / 288.0) * 150.0).round().clamp(0.0, 150.0) as u32;
+            let percent = (((x - 44.0) / 268.0) * 150.0).round().clamp(0.0, 150.0) as u32;
             return Some(ControlAction::SetOutputVolumePercent(percent));
         }
         return None;
@@ -2121,45 +2565,47 @@ pub fn hit_test(
         return Some(ControlAction::OpenBrightness);
     }
 
-    let compact_tiles = utility_y + 84.0 > height as f64 - 8.0;
+    let compact_rows = if state.keyboard_backlight.is_some() {
+        172.0
+    } else {
+        128.0
+    };
+    let compact_tiles = utility_y + compact_rows > height as f64 - 8.0;
     let tile_height = if compact_tiles { 30.0 } else { 40.0 };
     let second_row_y = utility_y + tile_height + 4.0;
     let third_row_y = second_row_y + tile_height + 4.0;
 
-    let first_row = (utility_y..utility_y + tile_height).contains(&y);
     let second_row = (second_row_y..second_row_y + tile_height).contains(&y);
-    let third_row = (third_row_y..third_row_y + tile_height).contains(&y);
+    let appearance_row_y = if state.keyboard_backlight.is_some() {
+        third_row_y
+    } else {
+        second_row_y
+    };
+    let appearance_row = (appearance_row_y..appearance_row_y + tile_height).contains(&y);
     let left_column = (16.0..182.0).contains(&x);
-    let right_column = (194.0..360.0).contains(&x);
 
-    if first_row {
-        if left_column {
-            return Some(ControlAction::OpenAudio);
-        }
-        if right_column {
-            return Some(ControlAction::OpenWorkspaces);
-        }
+    if second_row && state.keyboard_backlight.is_some() && left_column {
+        return Some(ControlAction::OpenKeyboardBacklight);
     }
 
-    if second_row {
-        if state.keyboard_backlight.is_some() {
-            if left_column {
-                return Some(ControlAction::OpenKeyboardBacklight);
-            }
-            if right_column {
-                return Some(ControlAction::OpenPower);
-            }
-        } else if left_column {
-            return Some(ControlAction::OpenPower);
-        }
+    if second_row && (194.0..360.0).contains(&x) {
+        return Some(ControlAction::ToggleAirplaneMode);
     }
 
-    if third_row {
+    if appearance_row && left_column {
+        return Some(ControlAction::OpenAppearance);
+    }
+    if appearance_row && (194.0..360.0).contains(&x) {
+        return Some(ControlAction::OpenNightLight);
+    }
+
+    let fourth_row_y = appearance_row_y + tile_height + 4.0;
+    if (fourth_row_y..fourth_row_y + tile_height).contains(&y) {
         if left_column {
-            return Some(ControlAction::OpenAppearance);
+            return Some(ControlAction::OpenPowerMode);
         }
-        if right_column {
-            return Some(ControlAction::OpenNotifications);
+        if (194.0..360.0).contains(&x) {
+            return Some(ControlAction::OpenLocation);
         }
     }
 
